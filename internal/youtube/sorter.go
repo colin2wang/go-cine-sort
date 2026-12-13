@@ -1,6 +1,7 @@
 // Package youtube implements the YouTube archive sorter: files named
 // "<uploader> - <title> (...).<ext>" inside a source directory are grouped by
-// uploader and moved into <targetBase>/<uploader>/ subdirectories.
+// uploader and moved into <root>/<uploader>/ subdirectories, where <root> is
+// the configured target or, when empty, the source directory itself.
 package youtube
 
 import (
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"go-cine-sort/internal/config"
 )
 
 // uploaderPattern matches the "uploader - " prefix of a yt-dlp style filename.
@@ -18,11 +21,13 @@ var uploaderPattern = regexp.MustCompile(`^(?P<uploader>.+?) - `)
 
 // MovePlan describes one file that would be moved.
 type MovePlan struct {
-	Filename  string `json:"filename"`
-	SourceDir string `json:"sourceDir"`
-	Uploader  string `json:"uploader"`
-	DestDir   string `json:"destDir"`
-	DestPath  string `json:"destPath"`
+	Filename     string `json:"filename"`
+	SourceDir    string `json:"sourceDir"`
+	Uploader     string `json:"uploader"`
+	DestUploader string `json:"destUploader"`
+	DestFilename string `json:"destFilename"`
+	DestDir      string `json:"destDir"`
+	DestPath     string `json:"destPath"`
 }
 
 // PlanResult is the outcome of a preview scan.
@@ -50,17 +55,60 @@ func ParseUploader(filename string) string {
 	return strings.TrimSpace(m[1])
 }
 
+// renameFilename replaces the leading uploader segment of a yt-dlp style
+// filename with the mapped name, keeping the " - <title>" suffix intact.
+// Names without a mapping are returned unchanged.
+func renameFilename(name, uploader, destUploader string) string {
+	if uploader == destUploader {
+		return name
+	}
+	idx := strings.Index(name, " - ")
+	if idx < 0 {
+		return name
+	}
+	return destUploader + name[idx:]
+}
+
 // Plan scans sourceDir and classifies every regular file into moves,
-// destination conflicts and names that do not match the convention.
-func Plan(sourceDir, targetBase string) (*PlanResult, error) {
+// destination conflicts and names that do not match the convention. Rename
+// rules are applied to the parsed uploader before the destination is computed;
+// unmatched names are kept as-is.
+// EffectiveTargetBase returns the archive root: the explicit target when set,
+// otherwise the source directory so uploader subfolders are created alongside
+// the files being archived.
+func EffectiveTargetBase(sourceDir, targetBase string) string {
 	sourceDir = strings.TrimSpace(sourceDir)
 	targetBase = strings.TrimSpace(targetBase)
-	if sourceDir == "" || targetBase == "" {
-		return nil, fmt.Errorf("源目录和目标目录不能为空")
+	if targetBase == "" {
+		return sourceDir
+	}
+	return targetBase
+}
+
+func Plan(sourceDir, targetBase string, rules []config.UploaderRenameRule) (*PlanResult, error) {
+	sourceDir = strings.TrimSpace(sourceDir)
+	targetBase = EffectiveTargetBase(sourceDir, targetBase)
+	if sourceDir == "" {
+		return nil, fmt.Errorf("源目录不能为空")
 	}
 	entries, err := os.ReadDir(sourceDir)
 	if err != nil {
 		return nil, fmt.Errorf("读取源目录失败: %w", err)
+	}
+
+	// Build the from -> to lookup once instead of scanning rules per file.
+	renames := make(map[string]string, len(rules))
+	for _, rule := range rules {
+		to := strings.TrimSpace(rule.To)
+		if to == "" {
+			continue
+		}
+		for _, from := range rule.From {
+			name := strings.TrimSpace(from)
+			if name != "" {
+				renames[name] = to
+			}
+		}
 	}
 
 	result := &PlanResult{Moves: []MovePlan{}, Conflicts: []string{}, Unmatched: []string{}}
@@ -74,12 +122,19 @@ func Plan(sourceDir, targetBase string) (*PlanResult, error) {
 			result.Unmatched = append(result.Unmatched, name)
 			continue
 		}
+		destUploader := uploader
+		if to, ok := renames[uploader]; ok {
+			destUploader = to
+		}
+		destFilename := renameFilename(name, uploader, destUploader)
 		plan := MovePlan{
-			Filename:  name,
-			SourceDir: sourceDir,
-			Uploader:  uploader,
-			DestDir:   filepath.Join(targetBase, uploader),
-			DestPath:  filepath.Join(targetBase, uploader, name),
+			Filename:     name,
+			SourceDir:    sourceDir,
+			Uploader:     uploader,
+			DestUploader: destUploader,
+			DestFilename: destFilename,
+			DestDir:      filepath.Join(targetBase, destUploader),
+			DestPath:     filepath.Join(targetBase, destUploader, destFilename),
 		}
 		result.Moves = append(result.Moves, plan)
 		if _, err := os.Stat(plan.DestPath); err == nil {

@@ -21,7 +21,6 @@ onMounted(async () => {
   try {
     const cfg = await api.getConfig()
     sourceDir.value = cfg.youtubeSourceDir ?? ''
-    targetDir.value = cfg.youtubeTargetDir ?? ''
   } catch (e) {
     reportError(e, '读取配置失败')
   }
@@ -45,7 +44,7 @@ async function chooseTarget() {
   }
 }
 
-const planInvalid = computed(() => !sourceDir.value.trim() || !targetDir.value.trim())
+const planInvalid = computed(() => !sourceDir.value.trim())
 
 async function doPlan() {
   if (planInvalid.value) return
@@ -98,9 +97,9 @@ async function start() {
           </div>
         </div>
         <div class="field">
-          <span class="field-label">目标目录</span>
+          <span class="field-label">目标目录（可留空）</span>
           <div class="input-group">
-            <input v-model="targetDir" class="input" placeholder="按上传者分类的根目录…" spellcheck="false" />
+            <input v-model="targetDir" class="input" placeholder="留空则在源目录下按上传者创建子文件夹…" spellcheck="false" />
             <button class="btn" type="button" @click="chooseTarget">浏览…</button>
           </div>
         </div>
@@ -109,7 +108,7 @@ async function start() {
         <button class="btn btn-primary" type="button" :disabled="planning || planInvalid" @click="doPlan">
           <span v-if="planning" class="spinner" />{{ planning ? '扫描中…' : '扫描预览' }}
         </button>
-        <span class="field-hint">默认目录来自「设置」页，可在此临时修改。</span>
+        <span class="field-hint">目标目录留空时，直接在源目录下创建以重命名后上传者命名的子文件夹。</span>
       </div>
     </section>
 
@@ -126,13 +125,13 @@ async function start() {
       <div v-if="moves.length" class="table-wrap">
         <table class="plan-table">
           <thead>
-            <tr><th>文件</th><th>上传者</th><th>目标子目录</th><th class="th-warn">冲突</th></tr>
+            <tr><th>文件</th><th>上传者</th><th>目标文件</th><th class="th-warn">冲突</th></tr>
           </thead>
           <tbody>
             <tr v-for="m in moves" :key="m.filename">
               <td class="mono cell-file">{{ m.filename }}</td>
               <td>{{ m.uploader }}</td>
-              <td class="mono">{{ m.uploader }}/</td>
+              <td class="mono cell-file" :title="`${m.destUploader || m.uploader}/${m.destFilename || m.filename}`">{{ m.destUploader || m.uploader }}/{{ m.destFilename || m.filename }}</td>
               <td :class="{ warn: conflicts.includes(m.filename) }">
                 {{ conflicts.includes(m.filename) ? '已存在' : '—' }}
               </td>

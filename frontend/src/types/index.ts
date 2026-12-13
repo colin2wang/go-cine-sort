@@ -1,10 +1,17 @@
 export type ConflictStrategy = 'rename' | 'skip' | 'overwrite'
 
+/** 将多个原始上传者名称统一映射为一个目标名称。 */
+export interface UploaderRenameRule {
+  from: string[]
+  to: string
+}
+
 export interface AppConfig {
   movieFolder: string
-  /** YouTube 归档源目录（!待整理）与目标根目录 */
+  /** YouTube 归档源目录（!待整理），目标目录留空时在源目录下创建子文件夹 */
   youtubeSourceDir: string
-  youtubeTargetDir: string
+  /** 上传者重命名规则：每组多个 from 映射到一个 to */
+  uploaderRename: UploaderRenameRule[]
   directoryFormat: string
   recursive: boolean
   preferSourceDir: boolean
@@ -167,7 +174,12 @@ export type YouTubeConflictAction = 'skip' | 'overwrite'
 export interface YouTubeMovePlan {
   filename: string
   sourceDir: string
+  /** 从文件名解析出的原始上传者名称 */
   uploader: string
+  /** 应用重命名规则后的目标上传者名称 */
+  destUploader: string
+  /** 应用重命名规则后的目标文件名（上传者段已替换） */
+  destFilename: string
   destDir: string
   destPath: string
 }

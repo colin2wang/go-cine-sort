@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watchEffect } from 'vue'
 import { api } from '@/api'
 import logoUrl from '@/assets/logo.svg'
+import { settingsDirty, settingsSave, settingsSaving } from '@/store/settings'
 import { notify, reportError } from '@/store/toast'
-import type { AppConfig } from '@/types'
+import type { AppConfig, UploaderRenameRule } from '@/types'
 
 const props = defineProps<{ section: 'movie' | 'video' | 'youtube' }>()
 
@@ -11,12 +12,40 @@ const props = defineProps<{ section: 'movie' | 'video' | 'youtube' }>()
 const SECTION_META: Record<typeof props.section, { title: string; subtitle: string }> = {
   movie: { title: '设置 · 电影', subtitle: '目录、命名模板与整理行为的全局配置' },
   video: { title: '设置 · 视频', subtitle: '视频扫描扩展名与文件名清洗规则' },
-  youtube: { title: '设置 · YouTube', subtitle: 'YouTube 归档整理的源目录与目标目录' },
+  youtube: { title: '设置 · YouTube', subtitle: 'YouTube 归档源目录与上传者重命名规则' },
 }
 
 const cfg = ref<AppConfig | null>(null)
 const saving = ref(false)
 const showRules = ref(false)
+/** 原始名称输入框的本地草稿：保留用户输入的换行，保存时才解析为数组。 */
+const fromDrafts = ref<string[]>([])
+/** 最近一次加载/保存后的配置快照，用于判断是否需要显示保存按钮。 */
+const savedSnapshot = ref('')
+
+function parseFrom(text: string): string[] {
+  return text.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
+}
+
+/** 排除运行时路径字段，并把尚未同步的 from 草稿计入当前值。 */
+function currentSnapshot(): string {
+  if (!cfg.value) return ''
+  const snapshot: Record<string, unknown> = { ...cfg.value }
+  delete snapshot.configPath
+  delete snapshot.dataDir
+  snapshot.uploaderRename = renameRules().map((rule, i) => ({
+    ...rule,
+    from: parseFrom(fromDrafts.value[i] ?? ''),
+  }))
+  return JSON.stringify(snapshot)
+}
+
+const isDirty = computed(() => !!cfg.value && currentSnapshot() !== savedSnapshot.value)
+
+watchEffect(() => {
+  settingsDirty.value = isDirty.value
+  settingsSaving.value = saving.value
+})
 
 const boolFlags = computed(() => [
   { key: 'recursive' as const, label: '递归扫描子目录', hint: '关闭后只处理所选目录的第一层' },
@@ -45,8 +74,11 @@ const ruleGroups = computed(() => [
 ])
 
 onMounted(async () => {
+  settingsSave.value = save
   try {
     cfg.value = await api.getConfig()
+    resetFromDrafts()
+    savedSnapshot.value = currentSnapshot()
   } catch (e) {
     reportError(e, '读取配置失败')
   }
@@ -72,21 +104,13 @@ async function chooseYouTubeSourceDir() {
   }
 }
 
-async function chooseYouTubeTargetDir() {
-  if (!cfg.value) return
-  try {
-    const picked = await api.selectDirectory(cfg.value.youtubeTargetDir)
-    if (picked) cfg.value.youtubeTargetDir = picked
-  } catch (e) {
-    reportError(e, '选择目录失败')
-  }
-}
-
 async function save() {
   if (!cfg.value) return
+  syncFromDrafts()
   saving.value = true
   try {
     cfg.value = await api.saveConfig(cfg.value)
+    savedSnapshot.value = currentSnapshot()
     notify('配置已保存并立即生效', 'success')
   } catch (e) {
     reportError(e, '保存失败')
@@ -98,6 +122,7 @@ async function save() {
 async function restore() {
   try {
     cfg.value = await api.getDefaults()
+    resetFromDrafts()
     notify('已载入内置默认值，点击「保存配置」后生效', 'info', 4200)
   } catch (e) {
     reportError(e, '恢复默认失败')
@@ -107,6 +132,39 @@ async function restore() {
 function toggle(key: 'recursive' | 'preferSourceDir' | 'downloadPosters' | 'fetchImdb' | 'createRatingFile' | 'createSidFile' | 'archiveMove') {
   if (!cfg.value) return
   cfg.value = { ...cfg.value, [key]: !cfg.value[key] }
+}
+
+function renameRules(): UploaderRenameRule[] {
+  return cfg.value?.uploaderRename ?? []
+}
+
+function resetFromDrafts() {
+  fromDrafts.value = renameRules().map((rule) => rule.from.join('\n'))
+}
+
+function syncFromDrafts() {
+  if (!cfg.value) return
+  cfg.value.uploaderRename = renameRules().map((rule, i) => ({
+    ...rule,
+    from: (fromDrafts.value[i] ?? '')
+      .split(/[\n,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  }))
+}
+
+function addRenameRule() {
+  if (!cfg.value) return
+  cfg.value = { ...cfg.value, uploaderRename: [...renameRules(), { to: '', from: [] }] }
+  fromDrafts.value.push('')
+}
+
+function removeRenameRule(index: number) {
+  if (!cfg.value) return
+  const next = [...renameRules()]
+  next.splice(index, 1)
+  cfg.value = { ...cfg.value, uploaderRename: next }
+  fromDrafts.value.splice(index, 1)
 }
 </script>
 
@@ -158,22 +216,45 @@ function toggle(key: 'recursive' | 'preferSourceDir' | 'downloadPosters' | 'fetc
       </section>
 
       <section v-if="props.section === 'youtube'" class="glass-card card-pad">
-        <h2 class="section-title" style="margin-bottom: 18px">YouTube 归档目录</h2>
+        <h2 class="section-title" style="margin-bottom: 18px">YouTube 归档源目录</h2>
         <div class="field">
           <span class="field-label">YouTube 归档源目录</span>
           <div class="input-group">
             <input v-model="cfg.youtubeSourceDir" class="input" placeholder="待整理的 YouTube 文件所在目录…" spellcheck="false" />
             <button class="btn" type="button" @click="chooseYouTubeSourceDir">浏览…</button>
           </div>
-          <span class="field-hint">「YouTube 归档整理」页默认从这里扫描按 “上传者 - 标题” 命名的文件。</span>
+          <span class="field-hint">「YouTube 归档」页默认从这里扫描按 “上传者 - 标题” 命名的文件；目标目录留空时，直接在源目录下按上传者创建子文件夹。</span>
         </div>
-        <div class="field" style="margin-top: 14px">
-          <span class="field-label">YouTube 归档目标目录</span>
-          <div class="input-group">
-            <input v-model="cfg.youtubeTargetDir" class="input" placeholder="按上传者分类存放的根目录…" spellcheck="false" />
-            <button class="btn" type="button" @click="chooseYouTubeTargetDir">浏览…</button>
+        <div class="divider" style="margin: 18px 0" />
+        <div class="field">
+          <span class="field-label">上传者重命名</span>
+          <span class="field-hint">将多个不同的原始名称统一为一个目标名称；归档时按目标名称创建子文件夹。留空或不完整的规则会被忽略。</span>
+          <div class="rename-list">
+            <div v-for="(rule, i) in cfg.uploaderRename ?? []" :key="i" class="rename-rule">
+              <div class="rename-rule-head">
+                <span class="rename-rule-index">规则 {{ i + 1 }}</span>
+                <button class="link-more link-danger" type="button" @click="removeRenameRule(i)">删除</button>
+              </div>
+              <div class="rename-fields">
+                <div>
+                  <span class="rename-sub-label">目标名称（to）</span>
+                  <input v-model="rule.to" class="input mono" placeholder="统一后的名称，如 abc" spellcheck="false" />
+                </div>
+                <div>
+                  <span class="rename-sub-label">原始名称（from，每行一个）</span>
+                  <textarea
+                    v-model="fromDrafts[i]"
+                    class="textarea mono rename-textarea"
+                    placeholder="abc1&#10;abc2"
+                    spellcheck="false"
+                    rows="3"
+                  />
+                </div>
+              </div>
+            </div>
+            <div v-if="!(cfg.uploaderRename ?? []).length" class="rename-empty">尚未配置规则，上传者名称将按原样使用。</div>
           </div>
-          <span class="field-hint">文件会被移动到该目录下以上传者命名的子文件夹。</span>
+          <button class="btn btn-sm" type="button" style="margin-top: 10px" @click="addRenameRule">+ 添加重命名规则</button>
         </div>
       </section>
 
@@ -256,9 +337,6 @@ function toggle(key: 'recursive' | 'preferSourceDir' | 'downloadPosters' | 'fetc
         </div>
         <div class="grow" />
         <span class="dim mono" style="font-size: 11px; margin-right: 16px">v1.0.0</span>
-        <button class="btn btn-primary" type="button" :disabled="saving" @click="save">
-          <span v-if="saving" class="spinner" />{{ saving ? '保存中…' : '保存配置' }}
-        </button>
       </section>
     </template>
 
@@ -433,5 +511,58 @@ function toggle(key: 'recursive' | 'preferSourceDir' | 'downloadPosters' | 'fetc
 .about-name {
   font-size: 16px;
   font-weight: 600;
+}
+.rename-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+.rename-rule {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: rgba(6, 10, 18, 0.5);
+  border: 1px solid var(--line);
+}
+.rename-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.rename-rule-index {
+  font-size: 11px;
+  color: var(--gold-1);
+}
+.rename-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 12px;
+}
+.rename-sub-label {
+  display: block;
+  font-size: 11px;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.rename-textarea {
+  min-height: 68px;
+  font-family: inherit;
+}
+.rename-empty {
+  font-size: 11.5px;
+  color: var(--text-3);
+  padding: 4px 0;
+}
+.link-more.link-danger {
+  color: #f87171;
+}
+.link-more.link-danger:hover {
+  color: #fca5a5;
+}
+@media (max-width: 720px) {
+  .rename-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

@@ -12,24 +12,67 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// UploaderRenameRule maps one or more original uploader names to a single
+// canonical name used as the destination subdirectory during YouTube archiving.
+type UploaderRenameRule struct {
+	From []string `yaml:"from" json:"from"`
+	To   string   `yaml:"to" json:"to"`
+}
+
+// UploaderRenameRules is the configured list of rename rules. It accepts both
+// a YAML sequence of rules and the single-object shorthand shown below, while
+// always encoding as an array for the frontend JSON contract:
+//
+//	uploader_rename:
+//	  to: abc
+//	  from: [abc1, abc2]
+type UploaderRenameRules []UploaderRenameRule
+
+// UnmarshalYAML implements yaml.Unmarshaler for both supported YAML shapes.
+func (r *UploaderRenameRules) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		var rules []UploaderRenameRule
+		if err := node.Decode(&rules); err != nil {
+			return err
+		}
+		*r = rules
+	case yaml.MappingNode:
+		var rule UploaderRenameRule
+		if err := node.Decode(&rule); err != nil {
+			return err
+		}
+		*r = UploaderRenameRules{rule}
+	case yaml.ScalarNode:
+		if node.Tag == "!!null" {
+			*r = nil
+			return nil
+		}
+		return fmt.Errorf("uploader_rename 必须是规则数组或单个规则对象")
+	default:
+		return fmt.Errorf("uploader_rename 必须是规则数组或单个规则对象")
+	}
+	return nil
+}
+
 type AppConfig struct {
-	MovieFolder      string   `yaml:"movie_folder" json:"movieFolder"`
-	YouTubeSourceDir string   `yaml:"youtube_source_dir" json:"youtubeSourceDir"`
-	YouTubeTargetDir string   `yaml:"youtube_target_dir" json:"youtubeTargetDir"`
-	DirectoryFormat  string   `yaml:"directory_format" json:"directoryFormat"`
-	Recursive        bool     `yaml:"recursive" json:"recursive"`
-	PreferSourceDir  bool     `yaml:"prefer_source_dir" json:"preferSourceDir"`
-	ArchiveMove      bool     `yaml:"archive_move" json:"archiveMove"`
-	ConflictStrategy string   `yaml:"conflict_strategy" json:"conflictStrategy"`
-	CreateRatingFile bool     `yaml:"create_rating_file" json:"createRatingFile"`
-	CreateSIDFile    bool     `yaml:"create_sid_file" json:"createSidFile"`
-	DownloadPosters  bool     `yaml:"download_posters" json:"downloadPosters"`
-	PosterFormat     string   `yaml:"poster_format" json:"posterFormat"`
-	FetchIMDb        bool     `yaml:"fetch_imdb" json:"fetchImdb"`
-	Extensions       []string `yaml:"extensions" json:"extensions"`
-	CleanupPatterns  []string `yaml:"cleanup_patterns" json:"cleanupPatterns"`
-	TechPatterns     []string `yaml:"tech_patterns" json:"techPatterns"`
-	LanguagePatterns []string `yaml:"language_patterns" json:"languagePatterns"`
+	MovieFolder      string              `yaml:"movie_folder" json:"movieFolder"`
+	YouTubeSourceDir string              `yaml:"youtube_source_dir" json:"youtubeSourceDir"`
+	UploaderRename   UploaderRenameRules `yaml:"uploader_rename" json:"uploaderRename"`
+	DirectoryFormat  string              `yaml:"directory_format" json:"directoryFormat"`
+	Recursive        bool                `yaml:"recursive" json:"recursive"`
+	PreferSourceDir  bool                `yaml:"prefer_source_dir" json:"preferSourceDir"`
+	ArchiveMove      bool                `yaml:"archive_move" json:"archiveMove"`
+	ConflictStrategy string              `yaml:"conflict_strategy" json:"conflictStrategy"`
+	CreateRatingFile bool                `yaml:"create_rating_file" json:"createRatingFile"`
+	CreateSIDFile    bool                `yaml:"create_sid_file" json:"createSidFile"`
+	DownloadPosters  bool                `yaml:"download_posters" json:"downloadPosters"`
+	PosterFormat     string              `yaml:"poster_format" json:"posterFormat"`
+	FetchIMDb        bool                `yaml:"fetch_imdb" json:"fetchImdb"`
+	Extensions       []string            `yaml:"extensions" json:"extensions"`
+	CleanupPatterns  []string            `yaml:"cleanup_patterns" json:"cleanupPatterns"`
+	TechPatterns     []string            `yaml:"tech_patterns" json:"techPatterns"`
+	LanguagePatterns []string            `yaml:"language_patterns" json:"languagePatterns"`
 
 	// Resolved paths are runtime-only and never persisted.
 	ConfigPath string `yaml:"-" json:"configPath"`
@@ -94,8 +137,8 @@ func configSections(cfg *AppConfig) map[string]any {
 		LanguagePatterns []string `yaml:"language_patterns"`
 	}
 	type youtubeSection struct {
-		YouTubeSourceDir string `yaml:"youtube_source_dir"`
-		YouTubeTargetDir string `yaml:"youtube_target_dir"`
+		YouTubeSourceDir string              `yaml:"youtube_source_dir"`
+		UploaderRename   UploaderRenameRules `yaml:"uploader_rename"`
 	}
 	return map[string]any{
 		"movie.yml": movieSection{
@@ -119,7 +162,7 @@ func configSections(cfg *AppConfig) map[string]any {
 		},
 		"youtube.yml": youtubeSection{
 			YouTubeSourceDir: cfg.YouTubeSourceDir,
-			YouTubeTargetDir: cfg.YouTubeTargetDir,
+			UploaderRename:   cfg.UploaderRename,
 		},
 	}
 }
@@ -253,6 +296,38 @@ func (c *AppConfig) normalize() {
 		normalized = append(normalized, e)
 	}
 	c.Extensions = normalized
+	c.UploaderRename = normalizeUploaderRenames(c.UploaderRename)
+}
+
+// normalizeUploaderRenames drops rules without a target or any source name,
+// trims whitespace and removes duplicate source names. An empty result stays
+// an empty (non-nil) slice so the frontend receives [] instead of null.
+func normalizeUploaderRenames(rules UploaderRenameRules) UploaderRenameRules {
+	out := make(UploaderRenameRules, 0, len(rules))
+	for _, rule := range rules {
+		to := strings.TrimSpace(rule.To)
+		if to == "" {
+			continue
+		}
+		from := make([]string, 0, len(rule.From))
+		seen := make(map[string]struct{}, len(rule.From))
+		for _, name := range rule.From {
+			n := strings.TrimSpace(name)
+			if n == "" {
+				continue
+			}
+			if _, ok := seen[n]; ok {
+				continue
+			}
+			seen[n] = struct{}{}
+			from = append(from, n)
+		}
+		if len(from) == 0 {
+			continue
+		}
+		out = append(out, UploaderRenameRule{From: from, To: to})
+	}
+	return out
 }
 
 // Validate rejects values that would make the pipeline fail at runtime.

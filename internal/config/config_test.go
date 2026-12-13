@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestDefaults(t *testing.T) {
@@ -25,6 +27,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if cfg.ConflictStrategy != "rename" {
 		t.Errorf("ConflictStrategy = %q", cfg.ConflictStrategy)
+	}
+	if cfg.UploaderRename == nil || len(cfg.UploaderRename) != 0 {
+		t.Errorf("UploaderRename should be an empty non-nil slice: %+v", cfg.UploaderRename)
 	}
 }
 
@@ -90,5 +95,70 @@ func TestValidate(t *testing.T) {
 	cfg.normalize()
 	if cfg.ConflictStrategy != "rename" {
 		t.Errorf("unknown strategy should fall back to rename, got %q", cfg.ConflictStrategy)
+	}
+}
+
+func TestUploaderRenameYAMLShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		want []UploaderRenameRule
+	}{
+		{
+			name: "single object shorthand",
+			yaml: "uploader_rename:\n  to: abc\n  from:\n    - abc1\n    - abc2\n",
+			want: []UploaderRenameRule{{From: []string{"abc1", "abc2"}, To: "abc"}},
+		},
+		{
+			name: "rule list",
+			yaml: "uploader_rename:\n  - to: A\n    from: [A1, A2]\n  - to: B\n    from: [B1]\n",
+			want: []UploaderRenameRule{
+				{From: []string{"A1", "A2"}, To: "A"},
+				{From: []string{"B1"}, To: "B"},
+			},
+		},
+		{name: "null", yaml: "uploader_rename: null\n", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg AppConfig
+			if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.UploaderRename) != len(tc.want) {
+				t.Fatalf("got %d rules, want %d", len(cfg.UploaderRename), len(tc.want))
+			}
+			for i, want := range tc.want {
+				got := cfg.UploaderRename[i]
+				if got.To != want.To {
+					t.Errorf("rule %d To = %q, want %q", i, got.To, want.To)
+				}
+				if strings.Join(got.From, ",") != strings.Join(want.From, ",") {
+					t.Errorf("rule %d From = %v, want %v", i, got.From, want.From)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeUploaderRenames(t *testing.T) {
+	rules := UploaderRenameRules{
+		{To: "  abc  ", From: []string{" abc1 ", "abc2", "abc1", "  ", ""}},
+		{To: "   ", From: []string{"dropme"}},
+		{To: "keep", From: []string{" ", ""}},
+		{To: "second", From: []string{"s1"}},
+	}
+	got := normalizeUploaderRenames(rules)
+	if len(got) != 2 {
+		t.Fatalf("got %d rules, want 2: %+v", len(got), got)
+	}
+	if got[0].To != "abc" || strings.Join(got[0].From, ",") != "abc1,abc2" {
+		t.Errorf("unexpected first rule: %+v", got[0])
+	}
+	if got[1].To != "second" || strings.Join(got[1].From, ",") != "s1" {
+		t.Errorf("unexpected second rule: %+v", got[1])
+	}
+	if got := normalizeUploaderRenames(nil); got == nil {
+		t.Error("empty normalization should return an empty non-nil slice")
 	}
 }

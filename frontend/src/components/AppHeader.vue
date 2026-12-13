@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { settingsDirty, settingsSave, settingsSaving } from '@/store/settings'
 import { taskState } from '@/store/task'
 
 const route = useRoute()
 const title = computed(() => (route.meta.title as string) || 'Cine Sort')
 const subtitle = computed(() => (route.meta.subtitle as string) || '')
+const isSettings = computed(() => route.name === 'settings')
 </script>
 
 <template>
@@ -15,6 +17,15 @@ const subtitle = computed(() => (route.meta.subtitle as string) || '')
       <span class="header-subtitle ellipsis">{{ subtitle }}</span>
     </div>
     <div class="header-right">
+      <button
+        v-if="isSettings"
+        class="btn btn-primary btn-sm header-save"
+        type="button"
+        :disabled="!settingsDirty || settingsSaving"
+        @click="settingsSave?.()"
+      >
+        <span v-if="settingsSaving" class="spinner" />{{ settingsSaving ? '保存中…' : '保存配置' }}
+      </button>
       <div class="status-pill" :class="taskState.running ? 'is-running' : 'is-idle'">
         <span class="dot" />
         {{ taskState.running ? '任务执行中' : '空闲' }}
@@ -96,5 +107,12 @@ const subtitle = computed(() => (route.meta.subtitle as string) || '')
   border-radius: 2px;
   background: linear-gradient(90deg, transparent, var(--gold-1), transparent);
   opacity: 0.55;
+}
+.header-save {
+  min-width: 92px;
+}
+.header-save:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

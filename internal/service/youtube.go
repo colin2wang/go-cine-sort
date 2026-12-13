@@ -12,7 +12,7 @@ import (
 
 // PlanYouTubeSort previews the archive operation without moving anything.
 func (s *Service) PlanYouTubeSort(sourceDir, targetBase string) (*youtube.PlanResult, error) {
-	return youtube.Plan(sourceDir, targetBase)
+	return youtube.Plan(sourceDir, targetBase, s.cfg.UploaderRename)
 }
 
 // StartYouTubeSort launches the archive task in the background and returns at
@@ -31,13 +31,23 @@ func (s *Service) StartYouTubeSort(sourceDir, targetBase string, action youtube.
 
 func (s *Service) runYouTubeSort(ctx context.Context, sourceDir, targetBase string, action youtube.ConflictAction) {
 	started := time.Now()
-	s.log.Info("youtube", "归档开始，源=%s 目标=%s 冲突策略=%s", sourceDir, targetBase, action)
+	s.log.Info("youtube", "归档开始，源=%s 目标=%s 冲突策略=%s", sourceDir, youtube.EffectiveTargetBase(sourceDir, targetBase), action)
 
-	plan, err := youtube.Plan(sourceDir, targetBase)
+	plan, err := youtube.Plan(sourceDir, targetBase, s.cfg.UploaderRename)
 	if err != nil {
 		s.emitError(fmt.Sprintf("扫描目录失败：%v", err))
 		s.emitDone(model.TaskSummary{ElapsedMs: time.Since(started).Milliseconds()})
 		return
+	}
+	// Log each mapping once rather than once per file.
+	renamed := make(map[string]string)
+	for _, mv := range plan.Moves {
+		if mv.Uploader != mv.DestUploader {
+			renamed[mv.Uploader] = mv.DestUploader
+		}
+	}
+	for from, to := range renamed {
+		s.log.Info("youtube", "上传者重命名：%s -> %s", from, to)
 	}
 	total := len(plan.Moves)
 	s.emitProgress(model.TaskProgress{Total: total, Stage: "扫描完成", Percent: 0})
@@ -60,7 +70,7 @@ func (s *Service) runYouTubeSort(ctx context.Context, sourceDir, targetBase stri
 		}
 		if moveErr == "" {
 			success++
-			s.log.Info("youtube", "移动：%s -> %s/", mv.Filename, mv.Uploader)
+			s.log.Info("youtube", "移动：%s -> %s/%s", mv.Filename, mv.DestUploader, mv.DestFilename)
 		} else if strings.Contains(moveErr, "已跳过") {
 			skipped++
 			s.log.Warn("youtube", "%s: %s", mv.Filename, moveErr)

@@ -42,6 +42,7 @@ func Defaults() (AppConfig, error) {
 	}
 	return AppConfig{
 		MovieFolder:      "",
+		UploaderRename:   UploaderRenameRules{},
 		DirectoryFormat:  DefaultDirectoryFormat,
 		Recursive:        true,
 		PreferSourceDir:  true,
