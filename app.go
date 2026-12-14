@@ -277,6 +277,39 @@ func (a *App) ListHistory(keyword string) ([]model.MovieRecord, error) {
 	return a.svc.ListHistory(a.ctx, keyword)
 }
 
+// DatabaseDetail returns one movie record with all child rows for editing.
+func (a *App) DatabaseDetail(sid string) (model.MovieDetail, error) {
+	if err := a.ready(); err != nil {
+		return model.MovieDetail{}, err
+	}
+	return a.svc.GetHistoryDetail(a.ctx, sid)
+}
+
+// DatabaseUpdate applies edits to an existing movie record. Records cannot be
+// created here: the SID must already exist.
+func (a *App) DatabaseUpdate(d model.MovieDetail) (model.MovieDetail, error) {
+	if err := a.ready(); err != nil {
+		return d, err
+	}
+	if err := a.svc.UpdateMovie(a.ctx, d); err != nil {
+		return d, err
+	}
+	a.log.Info("app", "数据库记录已更新 SID %s", d.SID)
+	return a.svc.GetHistoryDetail(a.ctx, d.SID)
+}
+
+// DatabaseDelete removes a movie record by SID.
+func (a *App) DatabaseDelete(sid string) (bool, error) {
+	if err := a.ready(); err != nil {
+		return false, err
+	}
+	deleted, err := a.svc.DeleteMovie(a.ctx, sid)
+	if err == nil && deleted {
+		a.log.Info("app", "数据库记录已删除 SID %s", sid)
+	}
+	return deleted, err
+}
+
 func (a *App) GetHistoryDetail(sid string) (model.MovieDetail, error) {
 	if err := a.ready(); err != nil {
 		return model.MovieDetail{}, err

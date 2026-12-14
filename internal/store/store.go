@@ -313,6 +313,74 @@ func (s *Store) names(ctx context.Context, table, column string, movieID int64) 
 	return out
 }
 
+// UpdateMovie applies edits to the movies row and replaces the name-like
+// child tables. Awards and poster records are left untouched so partial
+// edits cannot silently drop data the editor does not manage.
+func (s *Store) UpdateMovie(ctx context.Context, d model.MovieDetail) error {
+	if d.SID == "" {
+		return fmt.Errorf("SID 不能为空")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().Format(time.RFC3339)
+	res, err := tx.ExecContext(ctx, `UPDATE movies SET title=?, original_title=?, aliases=?, year=?,
+        rating=?, rating_count=?, description=?, country=?, language=?, runtime=?,
+        imdb_id=?, top250_rank=?, short_comments_count=?, reviews_count=?,
+        poster_url=?, directory_path=?, updated_at=? WHERE sid=?`,
+		d.Title, d.OriginalTitle, d.Aliases, d.Year, d.Rating, d.RatingCount,
+		d.Description, d.Country, d.Language, d.Runtime, d.IMDbID, d.Top250Rank,
+		d.ShortCommentsCount, d.ReviewsCount, d.PosterURL, d.DirectoryPath, now, d.SID)
+	if err != nil {
+		return fmt.Errorf("更新影片失败: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("影片 SID %s 不存在", d.SID)
+	}
+	var movieID int64
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM movies WHERE sid = ?", d.SID).Scan(&movieID); err != nil {
+		return err
+	}
+	for _, table := range []string{"directors", "actors", "genres", "release_dates"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE movie_id = ?", movieID); err != nil {
+			return fmt.Errorf("清理 %s 失败: %w", table, err)
+		}
+	}
+	type child struct {
+		query string
+		items []string
+	}
+	for _, c := range []child{
+		{"INSERT INTO directors (movie_id, name) VALUES (?, ?)", d.Directors},
+		{"INSERT INTO actors (movie_id, name) VALUES (?, ?)", d.Actors},
+		{"INSERT INTO genres (movie_id, name) VALUES (?, ?)", d.Genres},
+		{"INSERT INTO release_dates (movie_id, date_text) VALUES (?, ?)", d.ReleaseDates},
+	} {
+		for _, item := range c.items {
+			if strings.TrimSpace(item) == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, c.query, movieID, strings.TrimSpace(item)); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteMovie removes a movie by SID; child rows go away via ON DELETE CASCADE.
+func (s *Store) DeleteMovie(ctx context.Context, sid string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM movies WHERE sid = ?", sid)
+	if err != nil {
+		return false, fmt.Errorf("删除影片失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) Stats(ctx context.Context) (model.HistoryStats, error) {
 	var stats model.HistoryStats
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM movies").Scan(&stats.Total); err != nil {

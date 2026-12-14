@@ -2,6 +2,9 @@ import { Events } from '@wailsio/runtime'
 import {
   CancelTask,
   ClearCache,
+  DatabaseDelete,
+  DatabaseDetail,
+  DatabaseUpdate,
   GetCacheEntry,
   GetCacheStats,
   GetConfig,
@@ -61,6 +64,10 @@ export const api = {
   cancelTask: () => CancelTask() as Promise<boolean>,
   listHistory: (keyword: string) => ListHistory(keyword) as Promise<MovieRecord[]>,
   getHistoryDetail: (sid: string) => GetHistoryDetail(sid) as Promise<MovieDetail>,
+  databaseDetail: (sid: string) => DatabaseDetail(sid) as Promise<MovieDetail>,
+  databaseUpdate: (detail: MovieDetail) =>
+    DatabaseUpdate(detail as never) as Promise<MovieDetail>,
+  databaseDelete: (sid: string) => DatabaseDelete(sid) as Promise<boolean>,
   getHistoryStats: () => GetHistoryStats() as Promise<HistoryStats>,
   openFolder: (path: string) => OpenFolder(path) as Promise<void>,
   getDefaults: () => GetDefaults() as Promise<AppConfig>,

@@ -125,6 +125,17 @@ func (s *Service) GetHistoryDetail(ctx context.Context, sid string) (model.Movie
 	return s.store.GetDetail(ctx, sid)
 }
 
+// UpdateMovie edits an existing movie record; awards and poster rows are
+// preserved untouched.
+func (s *Service) UpdateMovie(ctx context.Context, d model.MovieDetail) error {
+	return s.store.UpdateMovie(ctx, d)
+}
+
+// DeleteMovie removes a movie record by SID.
+func (s *Service) DeleteMovie(ctx context.Context, sid string) (bool, error) {
+	return s.store.DeleteMovie(ctx, sid)
+}
+
 func (s *Service) Stats(ctx context.Context) (model.HistoryStats, error) {
 	return s.store.Stats(ctx)
 }

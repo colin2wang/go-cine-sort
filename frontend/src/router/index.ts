@@ -28,6 +28,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '历史记录', subtitle: '查看已整理影片与海报归档' },
   },
   {
+    path: '/database',
+    name: 'database',
+    component: () => import('@/views/DatabaseView.vue'),
+    meta: { title: '数据库管理', subtitle: '查看、修改与删除已整理影片的元数据' },
+  },
+  {
     path: '/youtube',
     name: 'youtube',
     component: () => import('@/views/YouTubeView.vue'),
