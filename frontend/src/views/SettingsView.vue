@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
 import { api } from '@/api'
 import logoUrl from '@/assets/logo.svg'
-import { settingsDirty, settingsSave, settingsSaving } from '@/store/settings'
+import { settingsActive, settingsDirty, settingsSave, settingsSaving } from '@/store/settings'
 import { notify, reportError } from '@/store/toast'
 import type { AppConfig, UploaderRenameRule } from '@/types'
 
@@ -45,6 +45,14 @@ const isDirty = computed(() => !!cfg.value && currentSnapshot() !== savedSnapsho
 watchEffect(() => {
   settingsDirty.value = isDirty.value
   settingsSaving.value = saving.value
+  settingsActive.value = true
+})
+
+onUnmounted(() => {
+  settingsDirty.value = false
+  settingsSaving.value = false
+  settingsActive.value = false
+  settingsSave.value = null
 })
 
 const boolFlags = computed(() => [

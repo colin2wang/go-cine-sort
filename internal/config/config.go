@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -255,8 +256,13 @@ func Save(cfg *AppConfig) error {
 		if err != nil {
 			return fmt.Errorf("marshal %s: %w", name, err)
 		}
+		content := append([]byte(headers[name]), out...)
 		path := filepath.Join(cdir, name)
-		if err := os.WriteFile(path, append([]byte(headers[name]), out...), 0o644); err != nil {
+		// 内容未变化时跳过写入，避免不必要地更新无关配置文件。
+		if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, content) {
+			continue
+		}
+		if err := os.WriteFile(path, content, 0o644); err != nil {
 			return fmt.Errorf("write config %s: %w", name, err)
 		}
 	}
