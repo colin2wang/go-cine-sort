@@ -10,6 +10,13 @@ type MovieFileInfo struct {
 	RawFilename string `json:"rawFilename"`
 }
 
+// MovieInfoOverride lets the workbench replace the parsed movie name and year
+// for one file when the filename parsing got them wrong.
+type MovieInfoOverride struct {
+	MovieName string `json:"movieName"`
+	Year      string `json:"year"`
+}
+
 type SearchResult struct {
 	Title         string   `json:"title"`
 	Rating        string   `json:"rating"`
@@ -146,6 +153,7 @@ type MovieDetail struct {
 	Top250Rank         int            `json:"top250Rank"`
 	ShortCommentsCount int            `json:"shortCommentsCount"`
 	ReviewsCount       int            `json:"reviewsCount"`
+	PosterURLs         string         `json:"posterUrls"`
 	Directors          []string       `json:"directors"`
 	Actors             []string       `json:"actors"`
 	Genres             []string       `json:"genres"`
@@ -159,4 +167,27 @@ type HistoryStats struct {
 	Total         int     `json:"total"`
 	AverageRating float64 `json:"averageRating"`
 	PosterTotal   int     `json:"posterTotal"`
+}
+
+// ExportedMovie is one movie record plus its resolved directory path, used as
+// the unit of the database import/export JSON format.
+type ExportedMovie struct {
+	MovieDetails
+	DirectoryPath string `json:"directoryPath"`
+	PosterURLs    string `json:"posterUrls"`
+}
+
+// DatabaseFile is the on-disk JSON shape produced by database export and
+// accepted by database import.
+type DatabaseFile struct {
+	Version int             `json:"version"`
+	Movies  []ExportedMovie `json:"movies"`
+}
+
+// ImportResult reports what a database import actually did after
+// deduplication against existing SIDs.
+type ImportResult struct {
+	Total    int `json:"total"`
+	Imported int `json:"imported"`
+	Skipped  int `json:"skipped"`
 }

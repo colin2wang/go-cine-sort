@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -183,14 +185,14 @@ func (a *App) ScanDirectory(dir string, recursive bool) ([]model.MovieFileInfo, 
 	return a.svc.ScanDirectory(a.ctx, dir, recursive)
 }
 
-func (a *App) StartBatch(dir string, recursive bool, filePaths []string) error {
+func (a *App) StartBatch(dir string, recursive bool, filePaths []string, overrides map[string]model.MovieInfoOverride) error {
 	if err := a.ready(); err != nil {
 		return err
 	}
 	if strings.TrimSpace(dir) == "" {
 		dir = a.cfg.MovieFolder
 	}
-	return a.svc.StartBatch(dir, recursive, filePaths)
+	return a.svc.StartBatch(dir, recursive, filePaths, overrides)
 }
 
 func (a *App) ProcessBySID(sid string) (model.ProcessResult, error) {
@@ -310,6 +312,73 @@ func (a *App) DatabaseDelete(sid string) (bool, error) {
 	return deleted, err
 }
 
+// DatabaseExport asks for a JSON file path and writes every movie record to
+// it. Returns an empty path when the dialog is cancelled.
+func (a *App) DatabaseExport() (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	path, err := a.application.Dialog.SaveFile().
+		SetMessage("导出数据库").
+		SetFilename(fmt.Sprintf("cine-sort-export-%s.json", time.Now().Format("20060102-150405"))).
+		AddFilter("JSON 数据文件", "*.json").
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil
+	}
+	movies, err := a.svc.ExportDatabase(a.ctx)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(model.DatabaseFile{Version: 1, Movies: movies}, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("序列化导出数据失败: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写入导出文件失败: %w", err)
+	}
+	a.log.Info("app", "数据库已导出 %d 条记录到 %s", len(movies), path)
+	return path, nil
+}
+
+// DatabaseImport asks for a JSON file, deduplicates by SID (records already in
+// the database are skipped) and inserts the rest.
+func (a *App) DatabaseImport() (model.ImportResult, error) {
+	if err := a.ready(); err != nil {
+		return model.ImportResult{}, err
+	}
+	path, err := a.application.Dialog.OpenFile().
+		SetTitle("导入数据库").
+		AddFilter("JSON 数据文件", "*.json").
+		CanChooseFiles(true).
+		CanChooseDirectories(false).
+		PromptForSingleSelection()
+	if err != nil {
+		return model.ImportResult{}, err
+	}
+	if strings.TrimSpace(path) == "" {
+		return model.ImportResult{}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return model.ImportResult{}, fmt.Errorf("读取导入文件失败: %w", err)
+	}
+	var file model.DatabaseFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return model.ImportResult{}, fmt.Errorf("解析导入文件失败: %w", err)
+	}
+	result, err := a.svc.ImportDatabase(a.ctx, file.Movies)
+	if err == nil {
+		a.log.Info("app", "数据库导入完成：共 %d 条，导入 %d 条，跳过 %d 条",
+			result.Total, result.Imported, result.Skipped)
+	}
+	return result, err
+}
+
 func (a *App) GetHistoryDetail(sid string) (model.MovieDetail, error) {
 	if err := a.ready(); err != nil {
 		return model.MovieDetail{}, err
@@ -385,4 +454,35 @@ func (a *App) ListDirectory(dir string) ([]string, error) {
 // existing Explorer window when the directory is already open (Windows).
 func (a *App) OpenFolder(path string) error {
 	return folder.Open(path)
+}
+
+// OpenURL opens a link in the system default browser. The WebView blocks
+// target=_blank navigation, so the frontend routes external links through
+// here. Only http/https schemes are allowed.
+func (a *App) OpenURL(rawURL string) error {
+	u := strings.TrimSpace(rawURL)
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return fmt.Errorf("仅支持 http/https 链接，收到 %q", u)
+	}
+	return a.application.Browser.OpenURL(u)
+}
+
+// PreviewPoster downloads a poster image and returns it as a data URL so the
+// frontend can show it in an internal preview window.
+func (a *App) PreviewPoster(rawURL string) (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	u := strings.TrimSpace(rawURL)
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") &&
+		!strings.HasPrefix(u, "//") {
+		return "", fmt.Errorf("仅支持 http/https 链接，收到 %q", u)
+	}
+	dataURL, err := a.svc.FetchPosterImage(a.ctx, u)
+	if err == nil {
+		a.log.Info("app", "海报预览已加载 %s", u)
+	}
+	return dataURL, err
 }

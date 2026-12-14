@@ -39,6 +39,12 @@ export interface MovieFileInfo {
   rawFilename: string
 }
 
+/** 手动修正单个文件的解析结果：按 filePath 覆盖片名/年份。 */
+export interface MovieInfoOverride {
+  movieName: string
+  year: string
+}
+
 export type ItemStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped'
 
 export interface MovieRow extends MovieFileInfo {
@@ -132,6 +138,7 @@ export interface MovieDetail extends MovieRecord {
   top250Rank: number
   shortCommentsCount: number
   reviewsCount: number
+  posterUrls: string
   directors: string[]
   actors: string[]
   genres: string[]
@@ -145,6 +152,12 @@ export interface HistoryStats {
   total: number
   averageRating: number
   posterTotal: number
+}
+
+export interface ImportResult {
+  total: number
+  imported: number
+  skipped: number
 }
 
 export interface CacheSummary {

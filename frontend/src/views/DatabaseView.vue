@@ -7,6 +7,8 @@ import type { MovieDetail, MovieRecord } from '@/types'
 const records = ref<MovieRecord[]>([])
 const keyword = ref('')
 const loading = ref(false)
+const exporting = ref(false)
+const importing = ref(false)
 
 const selected = ref<MovieDetail | null>(null)
 const draft = ref<MovieDetail | null>(null)
@@ -37,6 +39,35 @@ async function refresh() {
     reportError(e, '读取数据库失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function exportDatabase() {
+  exporting.value = true
+  try {
+    const path = await api.databaseExport()
+    if (path) notify(`已导出到 ${path}`, 'success')
+  } catch (e) {
+    reportError(e, '导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function importDatabase() {
+  importing.value = true
+  try {
+    const result = await api.databaseImport()
+    if (result.total === 0) {
+      notify('导入文件中没有记录', 'info')
+      return
+    }
+    notify(`导入完成：共 ${result.total} 条，导入 ${result.imported} 条，去重跳过 ${result.skipped} 条`, 'success', 5000)
+    await refresh()
+  } catch (e) {
+    reportError(e, '导入失败')
+  } finally {
+    importing.value = false
   }
 }
 
@@ -116,6 +147,35 @@ async function removeRecord(record: MovieRecord) {
   }
 }
 
+/** 海报在应用内置窗口中预览：后端下载图片返回 data URL，不再跳外部浏览器。 */
+const posterPreview = ref<string | null>(null)
+const posterLoading = ref(false)
+
+async function openPoster(rawUrl: string) {
+  if (posterLoading.value) return
+  posterLoading.value = true
+  try {
+    posterPreview.value = await api.previewPoster(normalizePosterURL(rawUrl))
+  } catch (e) {
+    reportError(e, '加载海报预览失败')
+  } finally {
+    posterLoading.value = false
+  }
+}
+
+function closePosterPreview() {
+  posterPreview.value = null
+}
+
+/** 旧数据可能缺少 scheme，打开前补全。 */
+function normalizePosterURL(rawUrl: string): string {
+  const u = rawUrl.trim()
+  if (!u) return ''
+  if (u.startsWith('//')) return `https:${u}`
+  if (!u.includes('://')) return `https://${u}`
+  return u
+}
+
 function closeDetail() {
   selected.value = null
   editing.value = false
@@ -133,6 +193,13 @@ function closeDetail() {
       <div class="row">
         <input v-model="keyword" class="input search-input" placeholder="按标题 / SID / 目录搜索…" spellcheck="false" @keyup.enter="refresh" />
         <button class="btn" type="button" @click="refresh">搜索</button>
+        <span class="toolbar-sep" />
+        <button class="btn" type="button" :disabled="importing || exporting" @click="exportDatabase">
+          <span v-if="exporting" class="spinner" />{{ exporting ? '导出中…' : '导出' }}
+        </button>
+        <button class="btn" type="button" :disabled="importing || exporting" @click="importDatabase">
+          <span v-if="importing" class="spinner" />{{ importing ? '导入中…' : '导入' }}
+        </button>
       </div>
     </div>
 
@@ -184,6 +251,22 @@ function closeDetail() {
     </section>
 
     <teleport to="body">
+      <div v-if="posterPreview || posterLoading" class="modal-mask poster-mask" @click.self="closePosterPreview">
+        <div class="poster-modal">
+          <div v-if="posterLoading" class="glass-card card-pad empty-state">
+            <span class="spinner" /> 正在加载海报…
+          </div>
+          <template v-else>
+            <div class="glass-card poster-frame">
+              <img :src="posterPreview ?? ''" alt="海报预览" class="poster-image" />
+            </div>
+            <button class="btn btn-ghost poster-close" type="button" @click="closePosterPreview">关闭预览</button>
+          </template>
+        </div>
+      </div>
+    </teleport>
+
+    <teleport to="body">
       <div v-if="selected" class="modal-mask" @click.self="closeDetail">
         <div class="modal glass-card card-pad">
           <template v-if="!editing">
@@ -205,6 +288,21 @@ function closeDetail() {
               <div class="kv wide"><span class="field-label">类型</span><span>{{ joinList(selected.genres) || '—' }}</span></div>
               <div class="kv wide"><span class="field-label">上映日期</span><span>{{ joinList(selected.releaseDates) || '—' }}</span></div>
               <div class="kv wide"><span class="field-label">获奖</span><span>{{ joinList(selected.awards) || '—' }}</span></div>
+              <div class="kv wide"><span class="field-label">保留海报 URL</span>
+                <span class="desc poster-list" v-if="selected.posterUrls">
+                  <button
+                    v-for="(u, i) in selected.posterUrls.split('|').filter(Boolean)"
+                    :key="i"
+                    class="poster-link mono"
+                    type="button"
+                    :title="u"
+                    @click="openPoster(u)"
+                  >
+                    {{ u }}
+                  </button>
+                </span>
+                <span v-else>—</span>
+              </div>
               <div class="kv wide"><span class="field-label">简介</span><span class="desc">{{ selected.description || '—' }}</span></div>
               <div class="kv wide"><span class="field-label">海报记录</span><span>{{ selected.posters.length }} 条（只读）</span></div>
             </div>
@@ -247,6 +345,9 @@ function closeDetail() {
                 <input v-model="listDrafts.genres" class="input" spellcheck="false" /></label>
               <label class="field wide"><span class="field-label">上映日期（逗号分隔）</span>
                 <input v-model="listDrafts.releaseDates" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">保留海报 URL（多个用 | 分隔）</span>
+                <textarea v-model="draft.posterUrls" class="textarea mono" rows="3" spellcheck="false"
+                  placeholder="https://img1.doubanio.com/...|https://img2.doubanio.com/..." /></label>
               <label class="field wide"><span class="field-label">简介</span>
                 <textarea v-model="draft.description" class="textarea" rows="4" spellcheck="false" /></label>
               <div class="field wide">
@@ -303,6 +404,36 @@ function closeDetail() {
   background: rgba(5, 8, 15, 0.6);
   backdrop-filter: blur(6px);
 }
+/* 海报预览必须盖在详情弹窗（z-index 120）之上。 */
+.poster-mask {
+  z-index: 140;
+}
+.poster-modal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 80px);
+}
+.poster-frame {
+  padding: 10px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 140px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.poster-image {
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  border-radius: 8px;
+  display: block;
+  user-select: text;
+}
+.poster-close {
+  min-width: 120px;
+}
 .modal {
   width: min(720px, calc(100vw - 48px));
   max-height: calc(100vh - 120px);
@@ -335,6 +466,25 @@ function closeDetail() {
   line-height: 1.7;
   white-space: pre-wrap;
   user-select: text;
+}
+.poster-link {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: inherit;
+  font-family: inherit;
+  color: var(--sky);
+  cursor: pointer;
+  word-break: break-all;
+  text-align: left;
+}
+.poster-link:hover {
+  color: var(--gold-1);
+  text-decoration: underline;
+}
+.desc .poster-link {
+  display: block;
+  width: fit-content;
 }
 .field {
   display: flex;

@@ -16,6 +16,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:selected': [string[]]
   open: [string]
+  edit: [path: string, field: 'movieName' | 'year', value: string]
 }>()
 
 const labels: Record<ItemStatus, string> = {
@@ -72,8 +73,26 @@ function toggleOne(path: string) {
           <td>
             <div class="ellipsis filename" :title="row.rawFilename">{{ row.rawFilename }}</div>
           </td>
-          <td class="cell-dim ellipsis" :title="row.movieName">{{ row.movieName || '—' }}</td>
-          <td class="mono cell-dim">{{ row.year || '—' }}</td>
+          <td>
+            <input
+              class="cell-input"
+              :value="row.movieName"
+              :placeholder="row.movieName || '—'"
+              :disabled="props.disabled"
+              spellcheck="false"
+              @change="emit('edit', row.filePath, 'movieName', ($event.target as HTMLInputElement).value)"
+            />
+          </td>
+          <td>
+            <input
+              class="cell-input mono"
+              :value="row.year"
+              :placeholder="row.year || '—'"
+              :disabled="props.disabled"
+              spellcheck="false"
+              @change="emit('edit', row.filePath, 'year', ($event.target as HTMLInputElement).value)"
+            />
+          </td>
           <td><span class="tag" :class="`tag-${row.status}`">{{ labels[row.status] }}</span></td>
           <td>
             <div class="ellipsis cell-dim" :title="row.error || row.directory">
@@ -114,6 +133,34 @@ function toggleOne(path: string) {
 .filename {
   max-width: 320px;
   color: var(--text-1);
+}
+.cell-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.2s, background 0.2s;
+}
+.cell-input:hover:not(:disabled) {
+  border-color: var(--line);
+  background: rgba(11, 15, 26, 0.4);
+}
+.cell-input:focus {
+  border-color: rgba(245, 184, 65, 0.55);
+  background: rgba(11, 15, 26, 0.7);
+  color: var(--text-1);
+}
+.cell-input:disabled {
+  color: var(--text-2);
+}
+.cell-input::placeholder {
+  color: var(--text-3);
 }
 .link-btn {
   border: none;

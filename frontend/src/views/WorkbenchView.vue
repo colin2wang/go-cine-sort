@@ -5,12 +5,14 @@ import MovieTable from '@/components/MovieTable.vue'
 import ProgressPanel from '@/components/ProgressPanel.vue'
 import { beginTask, clearLogs, installTaskEvents, pushLocalLog, taskState } from '@/store/task'
 import { notify, reportError } from '@/store/toast'
-import type { MovieRow, ProcessResult } from '@/types'
+import type { MovieInfoOverride, MovieRow, ProcessResult } from '@/types'
 
 const dir = ref('')
 const recursive = ref(true)
 const rows = ref<MovieRow[]>([])
 const selected = ref<string[]>([])
+/** 手动修正的片名/年份：filePath → 覆盖值，启动批量整理时传给后端。 */
+const edits = ref<Record<string, MovieInfoOverride>>({})
 const scanning = ref(false)
 const elapsed = ref(0)
 let timer: number | undefined
@@ -115,6 +117,7 @@ async function scan() {
       posterCount: 0,
     }))
     selected.value = []
+    edits.value = {}
     pushLocalLog('INFO', `扫描完成，发现 ${files.length} 个视频文件`, 'ui')
     if (files.length === 0) notify('未发现视频文件，请检查目录与扩展名设置', 'warning')
   } catch (e) {
@@ -123,6 +126,14 @@ async function scan() {
   } finally {
     scanning.value = false
   }
+}
+
+/** 处理表格内的片名/年份手动修正：更新行数据并记入覆盖表。 */
+function onEdit(path: string, field: 'movieName' | 'year', value: string) {
+  const row = rows.value.find((r) => r.filePath === path)
+  if (row) row[field] = value
+  const current = edits.value[path] ?? { movieName: row?.movieName ?? '', year: row?.year ?? '' }
+  edits.value[path] = { ...current, [field]: value }
 }
 
 async function start() {
@@ -138,7 +149,7 @@ async function start() {
   beginTask(targets.length)
   pushLocalLog('INFO', `开始电影批量整理，共 ${targets.length} 个文件`, 'ui')
   try {
-    await api.startBatch(dir.value, recursive.value, targets)
+    await api.startBatch(dir.value, recursive.value, targets, edits.value)
   } catch (e) {
     taskState.running = false
     reportError(e, '启动任务失败')
@@ -222,7 +233,7 @@ async function openFolder(path: string) {
         <span class="dim" style="font-size: 12px">共 {{ rows.length }} 个文件 · 已选 {{ selected.length }} 个</span>
       </div>
       <MovieTable v-model:selected="selected" :rows="rows" :disabled="taskState.running" :max-height="300"
-        @open="openFolder" />
+        @open="openFolder" @edit="onEdit" />
     </section>
 
     <ProgressPanel :progress="taskState.progress" />

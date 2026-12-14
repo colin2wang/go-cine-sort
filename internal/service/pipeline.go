@@ -136,6 +136,64 @@ func (s *Service) DeleteMovie(ctx context.Context, sid string) (bool, error) {
 	return s.store.DeleteMovie(ctx, sid)
 }
 
+// ExportDatabase loads every movie record for the JSON export format.
+func (s *Service) ExportDatabase(ctx context.Context) ([]model.ExportedMovie, error) {
+	return s.store.ExportAll(ctx)
+}
+
+// FetchPosterImage downloads an image URL (with the poster CDN fallback) and
+// returns it as a data URL so the frontend can preview it in an internal
+// window without touching the external browser.
+func (s *Service) FetchPosterImage(ctx context.Context, rawURL string) (string, error) {
+	return s.posters.FetchImage(ctx, rawURL)
+}
+
+// ImportDatabase inserts movies that are not in the database yet. SIDs that
+// already exist are skipped (deduplication), both against the database and
+// within the import file itself (only the first occurrence of a SID imports).
+func (s *Service) ImportDatabase(ctx context.Context, movies []model.ExportedMovie) (model.ImportResult, error) {
+	result := model.ImportResult{Total: len(movies)}
+	firstIndex := make(map[string]int, len(movies))
+	for i, m := range movies {
+		if m.SID == "" {
+			continue
+		}
+		if _, ok := firstIndex[m.SID]; !ok {
+			firstIndex[m.SID] = i
+		}
+	}
+	sids := make([]string, 0, len(firstIndex))
+	for sid := range firstIndex {
+		sids = append(sids, sid)
+	}
+	existing, err := s.store.ExistingSIDs(ctx, sids)
+	if err != nil {
+		return result, err
+	}
+	for i, m := range movies {
+		if m.SID == "" {
+			continue
+		}
+		if _, ok := existing[m.SID]; ok {
+			result.Skipped++ // already in the database
+			continue
+		}
+		if firstIndex[m.SID] != i {
+			result.Skipped++ // duplicate SID inside the import file
+			continue
+		}
+		if _, err := s.store.SaveMovie(ctx, m.MovieDetails, m.DirectoryPath); err != nil {
+			return result, err
+		}
+		// SaveMovie 不覆盖 poster_urls（避免清空保留海报），导入时显式写入。
+		if err := s.store.SetPosterURLs(ctx, m.SID, m.PosterURLs); err != nil {
+			return result, err
+		}
+		result.Imported++
+	}
+	return result, nil
+}
+
 func (s *Service) Stats(ctx context.Context) (model.HistoryStats, error) {
 	return s.store.Stats(ctx)
 }
@@ -210,14 +268,14 @@ func (s *Service) CancelTask() bool {
 
 // StartBatch launches the batch pipeline in the background and returns at
 // once, so the Wails binding does not block the WebView.
-func (s *Service) StartBatch(dir string, recursive bool, filePaths []string) error {
+func (s *Service) StartBatch(dir string, recursive bool, filePaths []string, overrides map[string]model.MovieInfoOverride) error {
 	ctx, cancel, err := s.begin()
 	if err != nil {
 		return err
 	}
 	go func() {
 		defer s.end(cancel)
-		s.runBatch(ctx, dir, recursive, filePaths)
+		s.runBatch(ctx, dir, recursive, filePaths, overrides)
 	}()
 	return nil
 }

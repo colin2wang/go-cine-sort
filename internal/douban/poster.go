@@ -3,6 +3,7 @@ package douban
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -380,6 +381,69 @@ func (p *Posters) imageSize(ctx context.Context, rawURL string) int64 {
 		return 0
 	}
 	return size
+}
+
+// maxPreviewImageBytes caps the in-memory image payload for the built-in
+// preview so a wrong URL cannot exhaust memory.
+const maxPreviewImageBytes = 32 << 20
+
+// FetchImage downloads an image by URL — reusing the poster CDN fallback and
+// Douban referer — and returns it as a data URL for the built-in preview.
+func (p *Posters) FetchImage(ctx context.Context, rawURL string) (string, error) {
+	if strings.HasPrefix(rawURL, "//") {
+		rawURL = "https:" + rawURL
+	}
+	urls := append([]string{rawURL}, alternativeCDNs(rawURL)...)
+	opts := netclient.Options{
+		Timeout:       30 * time.Second,
+		Referer:       netclient.MovieReferer,
+		SkipRateLimit: true,
+	}
+	for _, url := range urls {
+		resp, err := p.net.Open(ctx, http.MethodGet, url, nil, opts)
+		if err != nil {
+			p.log.Debug("poster", "预览下载失败 %s: %v", url, err)
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreviewImageBytes+1))
+		contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			continue
+		}
+		if len(body) == 0 || len(body) > maxPreviewImageBytes {
+			continue
+		}
+		if resp.StatusCode >= 400 || strings.Contains(contentType, "text/html") ||
+			strings.Contains(contentType, "javascript") {
+			continue
+		}
+		if !strings.HasPrefix(contentType, "image/") {
+			contentType = detectImageType(body)
+			if contentType == "" {
+				continue
+			}
+		}
+		return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(body), nil
+	}
+	return "", fmt.Errorf("海报图片下载失败: %s", path.Base(rawURL))
+}
+
+// detectImageType identifies common image formats by magic bytes.
+func detectImageType(header []byte) string {
+	switch {
+	case bytes.HasPrefix(header, []byte{0xff, 0xd8, 0xff}):
+		return "image/jpeg"
+	case bytes.Equal(header[:min(4, len(header))], []byte{0x89, 'P', 'N', 'G'}):
+		return "image/png"
+	case bytes.HasPrefix(header, []byte("GIF87a")) || bytes.HasPrefix(header, []byte("GIF89a")):
+		return "image/gif"
+	case len(header) >= 12 && string(header[:4]) == "RIFF" && string(header[8:12]) == "WEBP":
+		return "image/webp"
+	case bytes.HasPrefix(header, []byte("BM")):
+		return "image/bmp"
+	}
+	return ""
 }
 
 func (p *Posters) download(ctx context.Context, rawURL, dest string) (int64, string, error) {

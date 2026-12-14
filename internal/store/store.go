@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS movies (
     rating_count INTEGER, description TEXT, country TEXT, language TEXT,
     runtime INTEGER, imdb_id TEXT, top250_rank INTEGER,
     short_comments_count INTEGER, reviews_count INTEGER,
-    poster_url TEXT, directory_path TEXT, created_at TEXT, updated_at TEXT
+    poster_url TEXT, directory_path TEXT, created_at TEXT, updated_at TEXT,
+    poster_urls TEXT
 );
 CREATE TABLE IF NOT EXISTS directors (
     id INTEGER PRIMARY KEY AUTOINCREMENT, movie_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -84,8 +85,43 @@ func Open(dbPath string, log *logging.Logger) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化表结构失败: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("迁移表结构失败: %w", err)
+	}
 	log.Info("store", "SQLite 已就绪: %s", dbPath)
 	return &Store{db: db, log: log}, nil
+}
+
+// migrate adds columns that are missing in databases created by older
+// versions. Missing columns are added with NULL values; all readers treat
+// them as empty strings via COALESCE, so old data keeps working unchanged.
+func migrate(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(movies)")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !columns["poster_urls"] {
+		if _, err := db.Exec("ALTER TABLE movies ADD COLUMN poster_urls TEXT"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -197,6 +233,18 @@ func (s *Store) SavePosters(ctx context.Context, movieID int64, posters []model.
 		}
 		count++
 	}
+	// 保留海报的原始 URL，用 | 分隔写入 movies.poster_urls；没有下载的
+	// 记录不计入。结果为空时写入空字符串，而不是 NULL。
+	retained := make([]string, 0, len(posters))
+	for _, p := range posters {
+		if p.IsDownloaded && p.OriginalURL != "" {
+			retained = append(retained, normalizePosterURL(p.OriginalURL))
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE movies SET poster_urls = ? WHERE id = ?",
+		strings.Join(retained, "|"), movieID); err != nil {
+		return 0, fmt.Errorf("更新保留海报 URL 失败: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -243,12 +291,13 @@ func (s *Store) GetDetail(ctx context.Context, sid string) (model.MovieDetail, e
         COALESCE(aliases,''), COALESCE(description,''), COALESCE(country,''),
         COALESCE(language,''), COALESCE(runtime,0), COALESCE(top250_rank,0),
         COALESCE(short_comments_count,0), COALESCE(reviews_count,0),
+        COALESCE(poster_urls,''),
         (SELECT COUNT(*) FROM posters p WHERE p.movie_id = movies.id)
         FROM movies WHERE sid = ?`, sid).Scan(
 		&d.ID, &d.SID, &d.Title, &d.OriginalTitle, &d.Year, &d.Rating,
 		&d.RatingCount, &d.IMDbID, &d.DirectoryPath, &d.PosterURL, &d.CreatedAt,
 		&d.Aliases, &d.Description, &d.Country, &d.Language, &d.Runtime,
-		&d.Top250Rank, &d.ShortCommentsCount, &d.ReviewsCount, &d.PosterCount)
+		&d.Top250Rank, &d.ShortCommentsCount, &d.ReviewsCount, &d.PosterURLs, &d.PosterCount)
 	if err != nil {
 		return d, err
 	}
@@ -330,10 +379,10 @@ func (s *Store) UpdateMovie(ctx context.Context, d model.MovieDetail) error {
 	res, err := tx.ExecContext(ctx, `UPDATE movies SET title=?, original_title=?, aliases=?, year=?,
         rating=?, rating_count=?, description=?, country=?, language=?, runtime=?,
         imdb_id=?, top250_rank=?, short_comments_count=?, reviews_count=?,
-        poster_url=?, directory_path=?, updated_at=? WHERE sid=?`,
+        poster_url=?, directory_path=?, updated_at=?, poster_urls=? WHERE sid=?`,
 		d.Title, d.OriginalTitle, d.Aliases, d.Year, d.Rating, d.RatingCount,
 		d.Description, d.Country, d.Language, d.Runtime, d.IMDbID, d.Top250Rank,
-		d.ShortCommentsCount, d.ReviewsCount, d.PosterURL, d.DirectoryPath, now, d.SID)
+		d.ShortCommentsCount, d.ReviewsCount, d.PosterURL, d.DirectoryPath, now, d.PosterURLs, d.SID)
 	if err != nil {
 		return fmt.Errorf("更新影片失败: %w", err)
 	}
@@ -379,6 +428,141 @@ func (s *Store) DeleteMovie(ctx context.Context, sid string) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// ExportAll loads every movie record, including child tables, in the JSON
+// import/export format. Awards keep their structured rows so the export can
+// be imported back without data loss.
+func (s *Store) ExportAll(ctx context.Context) ([]model.ExportedMovie, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sid, title, COALESCE(original_title,''),
+        COALESCE(aliases,''), year, rating, rating_count, description,
+        country, language, runtime, imdb_id, top250_rank,
+        short_comments_count, reviews_count, poster_url, directory_path,
+        COALESCE(poster_urls,'')
+        FROM movies ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.ExportedMovie, 0)
+	var sids []string
+	for rows.Next() {
+		var m model.ExportedMovie
+		if err := rows.Scan(&m.SID, &m.Title, &m.OriginalTitle, &m.Aliases, &m.Year,
+			&m.Rating, &m.RatingCount, &m.Description, &m.Country, &m.Language,
+			&m.Runtime, &m.IMDbID, &m.Top250Rank, &m.ShortCommentsCount,
+			&m.ReviewsCount, &m.PosterURL, &m.DirectoryPath, &m.PosterURLs); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+		sids = append(sids, m.SID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range out {
+		id, err := s.movieIDBySID(ctx, out[i].SID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Directors = s.names(ctx, "directors", "name", id)
+		out[i].Actors = s.names(ctx, "actors", "name", id)
+		out[i].Genres = s.names(ctx, "genres", "name", id)
+		out[i].ReleaseDates = s.names(ctx, "release_dates", "date_text", id)
+
+		out[i].Awards = make([]model.Award, 0)
+		awardRows, err := s.db.QueryContext(ctx,
+			"SELECT event, category, recipient FROM awards WHERE movie_id = ?", id)
+		if err != nil {
+			return nil, err
+		}
+		for awardRows.Next() {
+			var a model.Award
+			var event, category, recipient sql.NullString
+			if err := awardRows.Scan(&event, &category, &recipient); err != nil {
+				awardRows.Close()
+				return nil, err
+			}
+			a.Event, a.Category, a.Recipient = event.String, category.String, recipient.String
+			out[i].Awards = append(out[i].Awards, a)
+		}
+		awardRows.Close()
+		if err := awardRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) movieIDBySID(ctx context.Context, sid string) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM movies WHERE sid = ?", sid).Scan(&id)
+	return id, err
+}
+
+// ExistingSIDs reports which of the given SIDs are already in the database,
+// used by the import to deduplicate.
+func (s *Store) ExistingSIDs(ctx context.Context, sids []string) (map[string]struct{}, error) {
+	existing := make(map[string]struct{}, len(sids))
+	if len(sids) == 0 {
+		return existing, nil
+	}
+	stmt, err := s.db.PrepareContext(ctx, "SELECT 1 FROM movies WHERE sid = ?")
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	for _, sid := range sids {
+		var one int
+		if err := stmt.QueryRowContext(ctx, sid).Scan(&one); err == nil {
+			existing[sid] = struct{}{}
+		} else if err != sql.ErrNoRows {
+			return nil, err
+		}
+	}
+	return existing, nil
+}
+
+// normalizePosterURL adds the missing scheme so every stored URL is directly
+// openable in a browser: "//host/..." gets "https:" and scheme-less values
+// get "https://". Old or hand-edited data may lack the scheme.
+func normalizePosterURL(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	if strings.HasPrefix(u, "//") {
+		return "https:" + u
+	}
+	if !strings.Contains(u, "://") {
+		return "https://" + u
+	}
+	return u
+}
+
+// SetPosterURLs stores the pipe-joined retained-poster URLs for one movie.
+// Empty values are written as an empty string, never NULL.
+func (s *Store) SetPosterURLs(ctx context.Context, sid, posterURLs string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE movies SET poster_urls = ? WHERE sid = ?",
+		normalizePosterURLs(posterURLs), sid)
+	if err != nil {
+		return fmt.Errorf("更新 poster_urls 失败: %w", err)
+	}
+	return nil
+}
+
+// normalizePosterURLs normalizes every entry of a pipe-joined URL list.
+func normalizePosterURLs(posterURLs string) string {
+	parts := strings.Split(posterURLs, "|")
+	normalized := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if u := normalizePosterURL(part); u != "" {
+			normalized = append(normalized, u)
+		}
+	}
+	return strings.Join(normalized, "|")
 }
 
 func (s *Store) Stats(ctx context.Context) (model.HistoryStats, error) {

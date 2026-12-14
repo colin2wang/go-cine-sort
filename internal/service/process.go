@@ -10,9 +10,9 @@ import (
 	"go-cine-sort/internal/model"
 )
 
-func (s *Service) runBatch(ctx context.Context, dir string, recursive bool, filePaths []string) {
+func (s *Service) runBatch(ctx context.Context, dir string, recursive bool, filePaths []string, overrides map[string]model.MovieInfoOverride) {
 	started := time.Now()
-	s.log.Info("service", "批量整理开始，目录=%s 递归=%v 指定文件=%d", dir, recursive, len(filePaths))
+	s.log.Info("service", "批量整理开始，目录=%s 递归=%v 指定文件=%d 手动修正=%d", dir, recursive, len(filePaths), len(overrides))
 
 	var files []model.MovieFileInfo
 	if len(filePaths) > 0 {
@@ -24,6 +24,14 @@ func (s *Service) runBatch(ctx context.Context, dir string, recursive bool, file
 			s.emitError(fmt.Sprintf("扫描目录失败：%v", err))
 			s.emitDone(model.TaskSummary{ElapsedMs: time.Since(started).Milliseconds()})
 			return
+		}
+	}
+	for i := range files {
+		if o, ok := overrides[files[i].FilePath]; ok {
+			if name := strings.TrimSpace(o.MovieName); name != "" {
+				files[i].MovieName = name
+			}
+			files[i].Year = strings.TrimSpace(o.Year)
 		}
 	}
 	total := len(files)
