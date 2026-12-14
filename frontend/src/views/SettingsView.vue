@@ -10,14 +10,19 @@ const props = defineProps<{ section: 'movie' | 'video' | 'youtube' }>()
 
 
 const SECTION_META: Record<typeof props.section, { title: string; subtitle: string }> = {
-  movie: { title: '设置 · 电影', subtitle: '目录、命名模板与整理行为的全局配置' },
-  video: { title: '设置 · 视频', subtitle: '视频扫描扩展名与文件名清洗规则' },
+  movie: { title: '设置 · 电影', subtitle: '目录、命名模板、扫描清洗规则与整理行为的全局配置' },
+  video: { title: '设置 · 视频', subtitle: '视频批量整理页扫描的视频文件扩展名' },
   youtube: { title: '设置 · YouTube', subtitle: 'YouTube 归档源目录与上传者重命名规则' },
 }
 
 const cfg = ref<AppConfig | null>(null)
 const saving = ref(false)
-const showRules = ref(false)
+/** 视频整理扩展名的新增输入草稿。 */
+const mediaExtDraft = ref('')
+/** 电影扫描扩展名的新增输入草稿。 */
+const scanExtDraft = ref('')
+/** 各清洗规则组的新增输入草稿：cleanup / tech / language。 */
+const patternDrafts = ref({ cleanup: '', tech: '', language: '' })
 /** 原始名称输入框的本地草稿：保留用户输入的换行，保存时才解析为数组。 */
 const fromDrafts = ref<string[]>([])
 /** 最近一次加载/保存后的配置快照，用于判断是否需要显示保存按钮。 */
@@ -74,12 +79,50 @@ const preview = computed(() => {
     .replace(/\.+$/, '')
 })
 
-const ruleGroups = computed(() => [
-  { label: '扩展名', items: cfg.value?.extensions ?? [] },
-  { label: '清洗规则', items: cfg.value?.cleanupPatterns ?? [] },
-  { label: '编码格式', items: cfg.value?.techPatterns ?? [] },
-  { label: '语言标签', items: cfg.value?.languagePatterns ?? [] },
+type ScanRuleKey = 'extensions' | 'cleanupPatterns' | 'techPatterns' | 'languagePatterns'
+
+/** 电影扫描规则的可编辑分组：每组一个 yaml 键与界面标题。 */
+const scanRuleGroups = computed<{ key: ScanRuleKey; label: string; hint: string; items: string[] }[]>(() => [
+  { key: 'extensions', label: '扩展名', hint: '扫描器识别的视频文件类型，按小写、带点保存', items: cfg.value?.extensions ?? [] },
+  { key: 'cleanupPatterns', label: '清洗规则', hint: '从文件名中删除的噪声片段（分辨率、片源、网站标记等）', items: cfg.value?.cleanupPatterns ?? [] },
+  { key: 'techPatterns', label: '编码格式', hint: '编码/封装技术关键词（X264、HEVC 等）', items: cfg.value?.techPatterns ?? [] },
+  { key: 'languagePatterns', label: '语言标签', hint: '音轨、字幕与版本标记（国语、中字、双语等）', items: cfg.value?.languagePatterns ?? [] },
 ])
+
+function scanRuleItems(key: ScanRuleKey): string[] {
+  return cfg.value?.[key] ?? []
+}
+
+function setScanRuleItem(key: ScanRuleKey, index: number, value: string) {
+  if (!cfg.value) return
+  const next = [...scanRuleItems(key)]
+  next[index] = value
+  cfg.value = { ...cfg.value, [key]: next }
+}
+
+function addScanRuleItem(key: ScanRuleKey) {
+  if (!cfg.value) return
+  let value = ''
+  if (key === 'extensions') {
+    value = scanExtDraft.value.trim().toLowerCase()
+    if (!value) return
+    if (!value.startsWith('.')) value = `.${value}`
+    scanExtDraft.value = ''
+  } else {
+    const draftKey = key === 'cleanupPatterns' ? 'cleanup' : key === 'techPatterns' ? 'tech' : 'language'
+    value = patternDrafts.value[draftKey].trim()
+    if (!value) return
+    patternDrafts.value = { ...patternDrafts.value, [draftKey]: '' }
+  }
+  cfg.value = { ...cfg.value, [key]: [...scanRuleItems(key), value] }
+}
+
+function removeScanRuleItem(key: ScanRuleKey, index: number) {
+  if (!cfg.value) return
+  const next = [...scanRuleItems(key)]
+  next.splice(index, 1)
+  cfg.value = { ...cfg.value, [key]: next }
+}
 
 onMounted(async () => {
   settingsSave.value = save
@@ -174,6 +217,24 @@ function removeRenameRule(index: number) {
   cfg.value = { ...cfg.value, uploaderRename: next }
   fromDrafts.value.splice(index, 1)
 }
+
+function addMediaExt() {
+  if (!cfg.value) return
+  const ext = mediaExtDraft.value.trim().toLowerCase()
+  if (!ext) return
+  const normalized = ext.startsWith('.') ? ext : `.${ext}`
+  if (!cfg.value.mediaVideoExtensions.includes(normalized)) {
+    cfg.value = { ...cfg.value, mediaVideoExtensions: [...cfg.value.mediaVideoExtensions, normalized] }
+  }
+  mediaExtDraft.value = ''
+}
+
+function removeMediaExt(index: number) {
+  if (!cfg.value) return
+  const next = [...cfg.value.mediaVideoExtensions]
+  next.splice(index, 1)
+  cfg.value = { ...cfg.value, mediaVideoExtensions: next }
+}
 </script>
 
 <template>
@@ -192,7 +253,7 @@ function removeRenameRule(index: number) {
         <div>
           <div class="notice-title">配置持久化目录（configs）</div>
           <div class="mono notice-path">{{ cfg.configPath }}</div>
-          <div class="field-hint">电影 / 视频 / YouTube 分别存为该目录下的 movie.yml、video.yml、youtube.yml，也可直接编辑；修改后重启应用或在此页保存即可生效。</div>
+          <div class="field-hint">电影（含扫描清洗规则）/ 视频（整理扩展名）/ YouTube 分别存为该目录下的 movie.yml、video.yml、youtube.yml，首次运行由内置模板生成；也可直接编辑模板或此处文件，修改后重启应用或在此页保存即可生效。</div>
         </div>
         <button class="btn btn-ghost btn-sm" type="button" @click="restore">恢复默认</button>
       </section>
@@ -290,6 +351,11 @@ function removeRenameRule(index: number) {
             </select>
             <span class="field-hint">下载的海报会自动转换成所选格式保存；JPG 以 90% 质量重编码。</span>
           </div>
+          <div class="field" style="margin-top: 18px">
+            <span class="field-label">缩略图最大高度（像素）</span>
+            <input v-model.number="cfg.thumbHeight" type="number" min="0" step="10" class="input mono" />
+            <span class="field-hint">历史记录海报归档与缩略图库使用的缩略图高度上限，JPEG 有损压缩；0 表示使用默认 200。</span>
+          </div>
         </section>
 
         <section class="glass-card card-pad">
@@ -321,19 +387,63 @@ function removeRenameRule(index: number) {
         </section>
       </div>
 
-      <section v-if="props.section === 'video'" class="glass-card card-pad">
-        <h2 class="section-title" style="margin-bottom: 12px">扫描规则</h2>
-        <div class="ext-chips">
-          <span v-for="ext in cfg.extensions" :key="ext" class="ext-chip mono">{{ ext }}</span>
-        </div>
-        <button class="link-more" type="button" @click="showRules = !showRules">
-          {{ showRules ? '收起清洗规则' : `查看 ${cfg.cleanupPatterns.length + cfg.techPatterns.length + cfg.languagePatterns.length} 条清洗规则` }} →
-        </button>
-        <div v-if="showRules" class="rule-box">
-          <div v-for="g in ruleGroups" :key="g.label" class="rule-group">
-            <div class="rule-label">{{ g.label }}（{{ g.items.length }}）</div>
-            <div v-for="(item, i) in g.items" :key="i" class="rule-item mono">{{ item }}</div>
+      <section v-if="props.section === 'movie'" class="glass-card card-pad">
+        <h2 class="section-title" style="margin-bottom: 6px">电影扫描规则（movie.yml）</h2>
+        <p class="field-hint" style="margin-bottom: 16px">批量整理 / 指定整理扫描文件时使用的识别与标题清洗规则，正则语法为 Go RE2。</p>
+        <div v-for="g in scanRuleGroups" :key="g.key" class="scan-rule-group">
+          <div class="scan-rule-head">
+            <div>
+              <span class="scan-rule-label">{{ g.label }}（{{ g.items.length }}）</span>
+              <span class="field-hint scan-rule-hint">{{ g.hint }}</span>
+            </div>
           </div>
+          <div class="scan-rule-list">
+            <div v-for="(item, i) in g.items" :key="i" class="scan-rule-row">
+              <input
+                :value="item"
+                class="input mono scan-rule-input"
+                spellcheck="false"
+                @input="setScanRuleItem(g.key, i, ($event.target as HTMLInputElement).value)"
+              />
+              <button class="link-more link-danger" type="button" @click="removeScanRuleItem(g.key, i)">删除</button>
+            </div>
+            <div v-if="!g.items.length" class="rename-empty">该分组为空，扫描将不使用此类规则。</div>
+          </div>
+          <div class="input-group scan-rule-add">
+            <input
+              v-if="g.key === 'extensions'"
+              v-model="scanExtDraft"
+              class="input mono"
+              placeholder=".mkv"
+              spellcheck="false"
+              @keyup.enter="addScanRuleItem(g.key)"
+            />
+            <textarea
+              v-else
+              v-model="patternDrafts[g.key === 'cleanupPatterns' ? 'cleanup' : g.key === 'techPatterns' ? 'tech' : 'language']"
+              class="textarea mono scan-rule-textarea"
+              placeholder="正则表达式，每行一条"
+              spellcheck="false"
+              rows="2"
+            />
+            <button class="btn btn-sm" type="button" @click="addScanRuleItem(g.key)">+ 添加</button>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="props.section === 'video'" class="glass-card card-pad">
+        <h2 class="section-title" style="margin-bottom: 12px">视频文件扩展名</h2>
+        <p class="field-hint" style="margin-bottom: 14px">「视频批量整理」页扫描与批量重命名时识别的视频文件类型（video.yml 的 media_extensions），按小写、带点保存。</p>
+        <div class="ext-editor">
+          <div v-for="(ext, i) in cfg.mediaVideoExtensions" :key="i" class="ext-chip-row">
+            <span class="ext-chip mono">{{ ext }}</span>
+            <button class="link-more link-danger" type="button" @click="removeMediaExt(i)">删除</button>
+          </div>
+        </div>
+        <div v-if="!cfg.mediaVideoExtensions.length" class="rename-empty">尚未配置扩展名，扫描将为空。</div>
+        <div class="input-group ext-add">
+          <input v-model="mediaExtDraft" class="input mono" placeholder=".mkv" spellcheck="false" @keyup.enter="addMediaExt" />
+          <button class="btn btn-sm" type="button" @click="addMediaExt">+ 添加扩展名</button>
         </div>
       </section>
 
@@ -455,11 +565,23 @@ function removeRenameRule(index: number) {
   background: var(--gold-1);
   box-shadow: 0 0 8px var(--gold-1);
 }
-.ext-chips {
+.ext-editor {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-bottom: 12px;
+  gap: 8px;
+}
+.ext-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.09);
+  border: 1px solid var(--line);
+}
+.ext-add {
+  max-width: 320px;
+  margin-top: 12px;
 }
 .ext-chip {
   font-size: 11px;
@@ -481,29 +603,53 @@ function removeRenameRule(index: number) {
 .link-more:hover {
   text-decoration: underline;
 }
-.rule-box {
-  margin-top: 14px;
-  max-height: 230px;
-  overflow-y: auto;
-  padding: 12px;
-  border-radius: 9px;
-  background: rgba(6, 10, 18, 0.6);
-  border: 1px solid var(--line);
+.scan-rule-group {
+  margin-bottom: 20px;
 }
-.rule-group {
-  margin-bottom: 12px;
+.scan-rule-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
 }
-.rule-label {
-  font-size: 11px;
+.scan-rule-label {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--gold-1);
-  margin-bottom: 6px;
+  margin-right: 8px;
 }
-.rule-item {
-  font-size: 10.5px;
-  color: var(--text-2);
-  line-height: 1.7;
-  word-break: break-all;
-  user-select: text;
+.scan-rule-hint {
+  font-size: 11px;
+}
+.scan-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.scan-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.scan-rule-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 6px 10px;
+}
+.scan-rule-add {
+  margin-top: 8px;
+  align-items: flex-start;
+}
+.scan-rule-textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 11.5px;
 }
 .about-card {
   display: flex;

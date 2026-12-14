@@ -25,13 +25,17 @@ const routes: RouteRecordRaw[] = [
     path: '/history',
     name: 'history',
     component: () => import('@/views/HistoryView.vue'),
-    meta: { title: '历史记录', subtitle: '查看已整理影片与海报归档' },
+    meta: { title: '历史记录', subtitle: '查看、编辑已整理影片，导入导出与海报归档' },
+  },
+  {
+    path: '/thumbs',
+    name: 'thumbs',
+    component: () => import('@/views/ThumbsView.vue'),
+    meta: { title: '缩略图库', subtitle: '管理按图片名称存储的缩略图' },
   },
   {
     path: '/database',
-    name: 'database',
-    component: () => import('@/views/DatabaseView.vue'),
-    meta: { title: '数据库管理', subtitle: '查看、修改与删除已整理影片的元数据' },
+    redirect: '/history',
   },
   {
     path: '/youtube',

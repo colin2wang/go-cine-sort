@@ -1,0 +1,85 @@
+# Cine Sort 电影配置模板 — 首次运行时复制到 configs/movie.yml 作为初始配置。
+# 注释掉的行保持代码内置默认值；取消注释并修改后以文件内容为准。
+# 目录名模板可用变量：{chinese_title} / {english_title} / {year}
+
+# 电影整理目录（留空时回退到程序目录下的 downloads）
+# movie_folder: ""
+
+# 整理目录名模板
+# directory_format: "{chinese_title}.{english_title}.{year}"
+
+# 递归扫描子目录
+# recursive: true
+
+# 整理目录优先跟随源视频文件所在目录
+# prefer_source_dir: true
+
+# 归档移动源视频文件（默认关闭，不改动原文件）
+# archive_move: false
+
+# 同名冲突策略：rename（追加 _1、_2…）/ skip / overwrite
+# conflict_strategy: "rename"
+
+# 生成 {豆瓣评分}.txt
+# create_rating_file: true
+
+# 生成 SID 详情文件
+# create_sid_file: true
+
+# 下载官方海报
+# download_posters: true
+
+# 海报保存格式：none（保留原始格式）/ png / jpg
+# poster_format: "jpg"
+
+# 获取 IMDb 评分并生成 IMDB x.x.txt（数据来自免 key 的 Agregarr IMDb Ratings API）
+# fetch_imdb: true
+
+# 缩略图最大高度（像素），JPEG 有损压缩；<=0 时使用默认 200
+# thumb_height: 200
+
+# 电影扫描器识别的视频文件扩展名
+extensions:
+  - .mkv
+  - .mp4
+  - .avi
+  - .mov
+  - .wmv
+  - .flv
+  - .webm
+
+# 文件名清洗规则（按顺序合并为一个大正则，大小写不敏感）
+cleanup_patterns:
+  - '\[.*?\]'
+  - '\(.*?\)'
+  - '(?:阳光电影|最新电影|电影天堂|电影港|迅雷下载|磁力链接|YYeTs|韩剧精灵)(?:[a-zA-Z0-9.-]*\.[a-zA-Z]{2,})?'
+  - 'dygod\.org'
+  - 'www\.[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
+  - '[a-zA-Z0-9.-]+\.(?:com|net|org|cn|cc)\b'
+  - '\d+[pPkK]\b'
+  - '\d+[xX]\d+\b'
+  - '\b(?:4|8)[Kk]\b'
+  - '\b(?:HD|BD|DVD|WEBRIP|BLURAY|BDRIP|HDRIP|CAM|R5|TS|TC|SCR|HQ|HQCD|HR-HDTV)\b'
+  - '\b(?:HD|BD|DVD|WEBRIP|BLURAY|BDRIP|HDRIP|CAM|R5|TS|TC|SCR|HQ|HQCD)\d+[pPkK]\b'
+  - '\b\d+[pPkK](?:HD|BD|DVD|WEBRIP|BLURAY|BDRIP|HDRIP|CAM|R5|TS|TC|SCR|HQ|HQCD)\b'
+  # 年份不在这里删除：由 scanner 按 Unicode 词边界判断，避免误删片名中的数字（例如「我的1919」）。
+  - '\b(?:MP4|MKV|AVI|MOV|WMV|FLV|WEBM)\b'
+  - '\b(?:AAC|AC3|DTS|FLAC|WAV)\b'
+  - '\bDDP?\d\.\d\b'
+  - '\bDolby\b|杜比|环绕声'
+  - '\b(?:HDR|HDR10|Dolby\s+Vision)\b'
+  - '\b(?:YJYS|BDYS|JYYS|DYYS|YYDS|人人影视制作)\b'
+  - '^[.\-_]+'
+  - '[.\-_]+$'
+
+# 编码格式关键词
+tech_patterns:
+  - '\b(?:XVID|DIVX|H264|H\.264|H265|H\.265|HEVC|AVC|VP9|X264)\b'
+
+# 语言 / 音轨 / 字幕 / 版本标签（RE2 下替代 Python \b...\b 的 Unicode 等价写法）
+language_patterns:
+  - '[^\s/\[\]()]*?(?:国语|粤语|台配|日语|韩语|英语|法语|德语|俄语|西班牙语|泰语|菲律宾语|他加禄语|音轨)[^\s/\[\]()]*'
+  - '[^\s/\[\]()]*?(?:中字|中英双字|双语|字幕)[^\s/\[\]()]*'
+  - '[^\s/\[\]()]*?(?:无水印|完整版|高清版|修复版|导演版|加长版)[^\s/\[\]()]*'
+  - '\b[a-zA-Z0-9_]*(?:Filipino|Tagalog|English|Chinese)[a-zA-Z0-9_]*\b'
+  - '\b[a-zA-Z0-9_]*(?:CHS|ENG)(?:\s*[-\s]\s*(?:CHS|ENG))?[a-zA-Z0-9_]*\b'

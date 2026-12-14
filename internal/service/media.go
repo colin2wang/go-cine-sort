@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go-cine-sort/internal/media"
@@ -27,7 +28,7 @@ type MediaFileMeta struct {
 // ScanMediaFiles walks dir (optionally recursive), listing video files with
 // their current tags and the convention-based rename plan.
 func (s *Service) ScanMediaFiles(dir string, recursive bool) ([]MediaFileMeta, error) {
-	files, err := collectVideoFiles(dir, recursive)
+	files, err := s.collectVideoFiles(dir, recursive)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +70,7 @@ func (s *Service) runMediaRename(ctx context.Context, dir string, recursive bool
 	started := time.Now()
 	s.log.Info("media", "批量重命名开始，目录=%s 递归=%v", dir, recursive)
 
-	files, err := collectVideoFiles(dir, recursive)
+	files, err := s.collectVideoFiles(dir, recursive)
 	if err != nil {
 		s.emitError(fmt.Sprintf("扫描目录失败：%v", err))
 		s.emitDone(model.TaskSummary{ElapsedMs: time.Since(started).Milliseconds()})
@@ -155,7 +156,13 @@ func buildMediaFileMeta(path string) MediaFileMeta {
 	return meta
 }
 
-func collectVideoFiles(dir string, recursive bool) ([]string, error) {
+// collectVideoFiles walks dir and lists files whose extension is enabled in
+// video.yml (media_extensions), falling back to the embedded defaults.
+func (s *Service) collectVideoFiles(dir string, recursive bool) ([]string, error) {
+	allowed := make(map[string]bool, len(s.cfg.MediaVideoExtensions))
+	for _, ext := range s.cfg.MediaVideoExtensions {
+		allowed[strings.ToLower(ext)] = true
+	}
 	var files []string
 	walk := func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
@@ -167,9 +174,8 @@ func collectVideoFiles(dir string, recursive bool) ([]string, error) {
 			}
 			return nil
 		}
-		ext := filepath.Ext(path)
-		switch ext {
-		case ".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".mpeg", ".mpg", ".m4v", ".webm", ".ts":
+		ext := strings.ToLower(filepath.Ext(path))
+		if allowed[ext] {
 			files = append(files, path)
 		}
 		return nil

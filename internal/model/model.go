@@ -191,3 +191,43 @@ type ImportResult struct {
 	Imported int `json:"imported"`
 	Skipped  int `json:"skipped"`
 }
+
+// ThumbRecord is one thumbnail row of the standalone thumbnail database.
+// Data carries the lossy-compressed JPEG bytes (not base64); the frontend
+// receives it base64-encoded only when rendering a data URL.
+type ThumbRecord struct {
+	ID        string `json:"id"` // image name, e.g. p2638827823
+	MIME      string `json:"mime"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Data      []byte `json:"data,omitempty"`
+	SourceURL string `json:"sourceUrl"`
+	FileSize  int64  `json:"fileSize"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// ThumbStats reports thumbnail database counters for the management page.
+type ThumbStats struct {
+	Total        int    `json:"total"`
+	TotalBytes   int64  `json:"totalBytes"`
+	DatabasePath string `json:"databasePath"`
+}
+
+// ExportedThumb is the JSON unit of the thumbnail import/export format; the
+// image bytes are base64-encoded by the exporter and decoded by the importer.
+type ExportedThumb struct {
+	ID        string `json:"id"`
+	MIME      string `json:"mime"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	DataB64   string `json:"dataB64"`
+	SourceURL string `json:"sourceUrl"`
+	FileSize  int64  `json:"fileSize"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// ThumbDatabaseFile is the on-disk JSON shape of a thumbnail export.
+type ThumbDatabaseFile struct {
+	Version int             `json:"version"`
+	Thumbs  []ExportedThumb `json:"thumbs"`
+}

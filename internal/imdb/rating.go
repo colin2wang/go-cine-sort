@@ -1,13 +1,17 @@
-// Package imdb fetches a title rating from IMDb's public GraphQL endpoint
-// (api.graphql.imdb.com). Page-scraping libraries (StalkR/imdb, filmigo) are
-// blocked by awswaf with HTTP 202, while this endpoint accepts browser-like
-// requests.
+// Package imdb fetches a title rating for the IMDb ID parsed from Douban.
+//
+// Primary source is the free, key-less Agregarr IMDb Ratings API
+// (https://api.agregarr.org), backed by IMDb's official non-commercial
+// dataset. The previous sources are gone: IMDb's own GraphQL endpoint is
+// blocked by CloudFront/WAF (HTTP 403) for most networks, and omdbapi.com
+// would require registering an API key.
 package imdb
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -15,73 +19,76 @@ import (
 	"go-cine-sort/internal/netclient"
 )
 
-const graphqlURL = "https://api.graphql.imdb.com/"
+const (
+	defaultAgregarrURL = "https://api.agregarr.org/api/ratings"
+	ratingTimeout      = 15 * time.Second
+)
 
 var reIMDbID = regexp.MustCompile(`^tt\d+$`)
 
 type Rating struct {
 	net *netclient.Client
 	log *logging.Logger
+
+	// ratingsURL is an instance field so tests can point it at a local
+	// httptest server; production always uses the default.
+	ratingsURL string
 }
 
+// NewRating builds the rating fetcher backed by the Agregarr API.
 func NewRating(net *netclient.Client, log *logging.Logger) *Rating {
-	return &Rating{net: net, log: log}
+	return &Rating{net: net, log: log, ratingsURL: defaultAgregarrURL}
 }
 
-type graphqlResponse struct {
-	Data struct {
-		Title *struct {
-			RatingsSummary *struct {
-				AggregateRating *float64 `json:"aggregateRating"`
-				VoteCount       *int     `json:"voteCount"`
-			} `json:"ratingsSummary"`
-		} `json:"title"`
-	} `json:"data"`
+// agregarrItem is one element of the API's JSON array response. Rating and
+// Votes are pointers because the API returns null for titles it has no data
+// for; a nil Rating must never be treated as 0.
+type agregarrItem struct {
+	ImdbID string   `json:"imdbId"`
+	Rating *float64 `json:"rating"`
+	Votes  *int     `json:"votes"`
 }
 
-// Fetch returns nil (without an error) when IMDb has no rating for the title,
-// matching utils/imdb_rating.py:get_imdb_rating semantics.
+// Fetch returns nil (without an error) when the title has no IMDb rating,
+// matching the original utils/imdb_rating.py:get_imdb_rating semantics.
 func (r *Rating) Fetch(ctx context.Context, imdbID string) (*float64, error) {
 	if !reIMDbID.MatchString(imdbID) {
 		return nil, fmt.Errorf("无效的 IMDb ID: %q", imdbID)
 	}
-	query := fmt.Sprintf(`query { title(id: "%s") { ratingsSummary { aggregateRating voteCount } } }`, imdbID)
-	payload := map[string]string{"query": query}
+
+	params := url.Values{}
+	params.Set("id", imdbID)
+	target := r.ratingsURL + "?" + params.Encode()
+
 	opts := netclient.Options{
-		Timeout: 15 * time.Second,
-		Purpose: "IMDb 评分",
-		Headers: map[string]string{
-			"User-Agent":      netclient.UserAgent,
-			"Accept":          "application/json",
-			"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-			"Origin":          "https://www.imdb.com",
-			"Referer":         "https://www.imdb.com/",
-		},
+		Timeout: ratingTimeout,
+		Purpose: "IMDb 评分（Agregarr）",
 	}
-
 	start := time.Now()
-	resp, err := r.net.PostJSON(ctx, graphqlURL, payload, opts)
+	resp, err := r.net.Get(ctx, target, opts)
 	if err != nil {
-		return nil, fmt.Errorf("IMDb 评分请求失败: %w", err)
+		return nil, fmt.Errorf("Agregarr 评分请求失败: %w", err)
 	}
-	r.log.Debug("imdb", "%s 请求耗时 %s 状态 %d", imdbID, time.Since(start).Round(time.Millisecond), resp.StatusCode)
-	r.log.Debug("imdb", "%s 响应体 %s", imdbID, string(resp.Body))
+	r.log.Debug("imdb", "%s agregarr 请求耗时 %s 状态 %d", imdbID, time.Since(start).Round(time.Millisecond), resp.StatusCode)
 
-	var out graphqlResponse
-	if err := json.Unmarshal(resp.Body, &out); err != nil {
-		return nil, fmt.Errorf("IMDb 响应解析失败: %w", err)
+	var items []agregarrItem
+	if err := json.Unmarshal(resp.Body, &items); err != nil {
+		return nil, fmt.Errorf("Agregarr 响应解析失败: %w", err)
 	}
-	if out.Data.Title == nil || out.Data.Title.RatingsSummary == nil ||
-		out.Data.Title.RatingsSummary.AggregateRating == nil {
-		r.log.Debug("imdb", "%s 无评分数据（title/summary 为空）", imdbID)
+	if len(items) == 0 {
+		r.log.Debug("imdb", "%s agregarr 无结果", imdbID)
 		return nil, nil
 	}
-	value := *out.Data.Title.RatingsSummary.AggregateRating
-	votes := 0
-	if out.Data.Title.RatingsSummary.VoteCount != nil {
-		votes = *out.Data.Title.RatingsSummary.VoteCount
+	item := items[0]
+	if item.Rating == nil {
+		r.log.Debug("imdb", "%s agregarr 无评分数据（rating=null）", imdbID)
+		return nil, nil
 	}
-	r.log.Debug("imdb", "%s 解析到评分 %.1f（%d 票）", imdbID, value, votes)
-	r.log.Info("imdb", "%s 评分 %.1f", imdbID, value)
+	value := *item.Rating
+	votes := ""
+	if item.Votes != nil {
+		votes = fmt.Sprintf("%d", *item.Votes)
+	}
+	r.log.Info("imdb", "%s agregarr 评分 %.1f（%s 票）", imdbID, value, votes)
 	return &value, nil
 }

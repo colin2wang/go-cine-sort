@@ -7,21 +7,26 @@ import {
   DatabaseExport,
   DatabaseImport,
   DatabaseUpdate,
+  DeleteThumbnail,
+  EnsureThumbnail,
   GetCacheEntry,
   GetCacheStats,
   GetConfig,
   GetDefaults,
   GetHistoryDetail,
   GetHistoryStats,
+  GetThumbStats,
   IsRunning,
   ListCache,
   ListDirectory,
   ListHistory,
+  ListThumbnails,
   OpenFolder,
   OpenURL,
   Ping,
   PlanYouTubeSort,
   PreviewPoster,
+  PreviewPosterFile,
   ProcessBySID,
   SaveConfig,
   ScanDirectory,
@@ -31,6 +36,8 @@ import {
   StartBatch,
   StartMediaRename,
   StartYouTubeSort,
+  ThumbExport,
+  ThumbImport,
   UpdateMediaTags,
 } from '../../bindings/go-cine-sort/app'
 import type {
@@ -50,6 +57,8 @@ import type {
   ProcessResult,
   TaskProgress,
   TaskSummary,
+  ThumbRecord,
+  ThumbStats,
   YouTubeConflictAction,
   YouTubePlanResult,
 } from '@/types'
@@ -80,6 +89,7 @@ export const api = {
   openFolder: (path: string) => OpenFolder(path) as Promise<void>,
   openUrl: (url: string) => OpenURL(url) as Promise<void>,
   previewPoster: (url: string) => PreviewPoster(url) as Promise<string>,
+  previewPosterFile: (localPath: string) => PreviewPosterFile(localPath) as Promise<string>,
   getDefaults: () => GetDefaults() as Promise<AppConfig>,
   isRunning: () => IsRunning() as Promise<boolean>,
   listDirectory: (dir: string) => ListDirectory(dir) as Promise<string[]>,
@@ -98,6 +108,14 @@ export const api = {
     UpdateMediaTags(path, title, comment) as Promise<void>,
   startMediaRename: (dir: string, recursive: boolean) =>
     StartMediaRename(dir, recursive) as Promise<void>,
+  ensureThumbnail: (id: string, localPath: string, sourceURL: string) =>
+    EnsureThumbnail(id, localPath, sourceURL) as Promise<string>,
+  listThumbnails: (keyword: string, withData: boolean) =>
+    ListThumbnails(keyword, withData) as Promise<ThumbRecord[]>,
+  getThumbStats: () => GetThumbStats() as Promise<ThumbStats>,
+  deleteThumbnail: (id: string) => DeleteThumbnail(id) as Promise<boolean>,
+  thumbExport: () => ThumbExport() as Promise<string>,
+  thumbImport: () => ThumbImport() as Promise<ImportResult>,
 }
 
 type Unsubscribe = () => void

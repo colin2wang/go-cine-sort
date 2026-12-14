@@ -23,10 +23,15 @@ export interface AppConfig {
   /** 海报保存格式：none 不转换 / png / jpg，默认 jpg */
   posterFormat: 'none' | 'png' | 'jpg'
   fetchImdb: boolean
+  /** 电影扫描器的文件识别与标题清洗规则（movie.yml） */
   extensions: string[]
   cleanupPatterns: string[]
   techPatterns: string[]
   languagePatterns: string[]
+  /** 视频批量整理页扫描的视频文件扩展名（video.yml） */
+  mediaVideoExtensions: string[]
+  /** 缩略图最大高度（像素，JPEG 有损压缩）；0 表示默认 200 */
+  thumbHeight: number
   configPath: string
   dataDir?: string
 }
@@ -158,6 +163,25 @@ export interface ImportResult {
   total: number
   imported: number
   skipped: number
+}
+
+/** 缩略图数据库记录：id 为图片名称（如 p2638827823），data 为 JPEG 字节（列表接口默认不含）。 */
+export interface ThumbRecord {
+  id: string
+  mime: string
+  width: number
+  height: number
+  data?: string
+  sourceUrl: string
+  fileSize: number
+  createdAt: string
+}
+
+/** 缩略图库统计。 */
+export interface ThumbStats {
+  total: number
+  totalBytes: number
+  databasePath: string
 }
 
 export interface CacheSummary {

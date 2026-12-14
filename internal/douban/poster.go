@@ -429,6 +429,40 @@ func (p *Posters) FetchImage(ctx context.Context, rawURL string) (string, error)
 	return "", fmt.Errorf("海报图片下载失败: %s", path.Base(rawURL))
 }
 
+// FetchLocalImage reads an already-downloaded poster from disk and returns it
+// as a data URL. It accepts only paths inside the application data directory,
+// so a crafted path cannot read arbitrary files.
+func (p *Posters) FetchLocalImage(dataDir, localPath string) (string, error) {
+	localPath = strings.TrimSpace(localPath)
+	if localPath == "" {
+		return "", fmt.Errorf("海报本地路径为空")
+	}
+	abs, err := filepath.Abs(localPath)
+	if err != nil {
+		return "", fmt.Errorf("解析海报路径失败: %w", err)
+	}
+	base, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("解析数据目录失败: %w", err)
+	}
+	rel, err := filepath.Rel(base, abs)
+	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("海报路径越界: %s", localPath)
+	}
+	body, err := os.ReadFile(abs)
+	if err != nil {
+		return "", fmt.Errorf("读取海报文件失败: %w", err)
+	}
+	if len(body) == 0 || len(body) > maxPreviewImageBytes {
+		return "", fmt.Errorf("海报文件为空或过大: %s", filepath.Base(abs))
+	}
+	contentType := detectImageType(body)
+	if contentType == "" {
+		return "", fmt.Errorf("无法识别海报格式: %s", filepath.Base(abs))
+	}
+	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(body), nil
+}
+
 // detectImageType identifies common image formats by magic bytes.
 func detectImageType(header []byte) string {
 	switch {

@@ -1,17 +1,40 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '@/api'
-import { reportError } from '@/store/toast'
-import type { HistoryStats, MovieDetail, MovieRecord } from '@/types'
+import { notify, reportError } from '@/store/toast'
+import type { HistoryStats, MovieDetail, MovieRecord, PosterRecord } from '@/types'
 
 const keyword = ref('')
 const sortBy = ref<'newest' | 'rating'>('newest')
 const records = ref<MovieRecord[]>([])
 const stats = ref<HistoryStats>({ total: 0, averageRating: 0, posterTotal: 0 })
 const loading = ref(false)
+const exporting = ref(false)
+const importing = ref(false)
 const drawerOpen = ref(false)
 const detail = ref<MovieDetail | null>(null)
 const detailLoading = ref(false)
+
+// 编辑（来自原数据库管理页）
+const draft = ref<MovieDetail | null>(null)
+const editing = ref(false)
+const saving = ref(false)
+const deletingSid = ref<string | null>(null)
+/** 用名称列表编辑的字段：前端以逗号/换行分隔，后端按行重建子表。 */
+const listDrafts = ref<{ directors: string; actors: string; genres: string; releaseDates: string }>({
+  directors: '',
+  actors: '',
+  genres: '',
+  releaseDates: '',
+})
+
+// 海报内置预览（不走外部浏览器）
+const posterPreview = ref<string | null>(null)
+const posterLoading = ref(false)
+/** 缩略图数据库缓存：图片名称（如 p2638827823）-> data URL；懒生成，失败标记回退。 */
+const thumbCache = ref<Record<string, string>>({})
+const thumbFailed = ref<Set<string>>(new Set())
+
 let debounce: number | undefined
 
 const sorted = computed(() => {
@@ -27,6 +50,17 @@ const statCards = computed(() => [
   { label: '归档海报', value: stats.value.posterTotal, tone: 'tone-green', foot: '已下载海报记录' },
 ])
 
+/** 页面被 KeepAlive 缓存：每次重新进入时 onMounted 不会触发，需 onActivated 刷新。 */
+onMounted(() => void load())
+onActivated(() => void load())
+onUnmounted(() => {
+  if (debounce !== undefined) window.clearTimeout(debounce)
+})
+watch(keyword, () => {
+  if (debounce !== undefined) window.clearTimeout(debounce)
+  debounce = window.setTimeout(load, 300)
+})
+
 async function load() {
   loading.value = true
   try {
@@ -40,17 +74,227 @@ async function load() {
   }
 }
 
+async function exportDatabase() {
+  exporting.value = true
+  try {
+    const path = await api.databaseExport()
+    if (path) notify(`已导出到 ${path}`, 'success')
+  } catch (e) {
+    reportError(e, '导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function importDatabase() {
+  importing.value = true
+  try {
+    const result = await api.databaseImport()
+    if (result.total === 0) {
+      notify('导入文件中没有记录', 'info')
+      return
+    }
+    notify(`导入完成：共 ${result.total} 条，导入 ${result.imported} 条，去重跳过 ${result.skipped} 条`, 'success', 5000)
+    await load()
+  } catch (e) {
+    reportError(e, '导入失败')
+  } finally {
+    importing.value = false
+  }
+}
+
 async function openDetail(sid: string) {
   drawerOpen.value = true
   detailLoading.value = true
   detail.value = null
+  editing.value = false
+  draft.value = null
   try {
     detail.value = await api.getHistoryDetail(sid)
+    if (detail.value?.posters?.length) void loadThumbs(detail.value.posters)
+    void loadHeaderThumb()
   } catch (e) {
     reportError(e, '读取详情失败')
   } finally {
     detailLoading.value = false
   }
+}
+
+function parseList(text: string): string[] {
+  return text
+    .split(/[\n,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function joinList(items: string[] | undefined): string {
+  return (items ?? []).join('，')
+}
+
+function startEdit() {
+  if (!detail.value) return
+  draft.value = { ...detail.value }
+  listDrafts.value = {
+    directors: joinList(detail.value.directors),
+    actors: joinList(detail.value.actors),
+    genres: joinList(detail.value.genres),
+    releaseDates: joinList(detail.value.releaseDates),
+  }
+  editing.value = true
+}
+
+async function saveEdit() {
+  if (!draft.value) return
+  saving.value = true
+  try {
+    const saved = await api.databaseUpdate({
+      ...draft.value,
+      directors: parseList(listDrafts.value.directors),
+      actors: parseList(listDrafts.value.actors),
+      genres: parseList(listDrafts.value.genres),
+      releaseDates: parseList(listDrafts.value.releaseDates),
+    })
+    detail.value = saved
+    editing.value = false
+    draft.value = null
+    notify('记录已更新', 'success')
+    await load()
+  } catch (e) {
+    reportError(e, '更新记录失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeRecord(record: MovieRecord) {
+  deletingSid.value = record.sid
+  try {
+    const deleted = await api.databaseDelete(record.sid)
+    if (deleted) {
+      notify(`已删除「${record.title || record.sid}」`, 'success')
+      if (detail.value?.sid === record.sid) {
+        drawerOpen.value = false
+        detail.value = null
+        editing.value = false
+        draft.value = null
+      }
+      await load()
+    }
+  } catch (e) {
+    reportError(e, '删除记录失败')
+  } finally {
+    deletingSid.value = null
+  }
+}
+
+/** 海报在应用内置弹窗中预览：后端下载图片返回 data URL，不再跳外部浏览器。 */
+async function openPoster(rawUrl: string) {
+  if (posterLoading.value) return
+  posterLoading.value = true
+  try {
+    posterPreview.value = await api.previewPoster(normalizePosterURL(rawUrl))
+  } catch (e) {
+    reportError(e, '加载海报预览失败')
+  } finally {
+    posterLoading.value = false
+  }
+}
+
+/** 点击海报归档缩略图：优先打开本地已下载文件，失败回退原始 URL。 */
+async function openPosterRecord(p: PosterRecord) {
+  if (posterLoading.value) return
+  posterLoading.value = true
+  try {
+    if (p.localPath) {
+      posterPreview.value = await api.previewPosterFile(p.localPath)
+    } else {
+      posterPreview.value = await api.previewPoster(normalizePosterURL(p.originalUrl))
+    }
+  } catch (e) {
+    // 本地读取失败时回退到 URL 下载（带 Referer + CDN 回退）。
+    try {
+      posterPreview.value = await api.previewPoster(normalizePosterURL(p.originalUrl))
+    } catch {
+      reportError(e, '加载海报预览失败')
+    }
+  } finally {
+    posterLoading.value = false
+  }
+}
+
+/** 从海报 URL 提取图片名称（如 .../p2638827823.jpg -> p2638827823）作为缩略图主键。 */
+function imageKeyId(rawUrl: string): string {
+  const u = rawUrl.trim()
+  if (!u) return ''
+  const base = u.split('?')[0].split('#')[0]
+  const name = base.slice(base.lastIndexOf('/') + 1)
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(0, dot) : name
+}
+
+/** 缩略图 src：缩略图数据库中的 data URL；未生成或失败的返回空（显示占位）。 */
+function thumbSrc(p: PosterRecord): string {
+  const id = imageKeyId(p.originalUrl)
+  if (!id) return ''
+  return thumbCache.value[id] ?? ''
+}
+
+/** 详情加载后懒生成缩略图：存在直接返回，不存在则缩放原图后入库（fire-and-forget）。 */
+async function loadThumbs(list: PosterRecord[]) {
+  for (const p of list) {
+    const id = imageKeyId(p.originalUrl)
+    if (!id || thumbCache.value[id] !== undefined || thumbFailed.value.has(id)) continue
+    try {
+      const dataUrl = await api.ensureThumbnail(id, p.localPath, p.originalUrl)
+      thumbCache.value = { ...thumbCache.value, [id]: dataUrl }
+    } catch {
+      thumbFailed.value.add(id)
+    }
+  }
+}
+
+function onThumbError(p: PosterRecord) {
+  const id = imageKeyId(p.originalUrl)
+  if (id) thumbFailed.value.add(id)
+}
+
+/** 头部海报（第一张归档海报或主 posterUrl）的缩略图 data URL。 */
+const headerThumbSrc = computed(() => {
+  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
+  const id = imageKeyId(url)
+  return id ? thumbCache.value[id] ?? '' : ''
+})
+
+async function loadHeaderThumb() {
+  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
+  const id = imageKeyId(url)
+  if (!id || thumbCache.value[id] !== undefined || thumbFailed.value.has(id)) return
+  const localPath = detail.value?.posters?.[0]?.localPath || ''
+  try {
+    const dataUrl = await api.ensureThumbnail(id, localPath, url)
+    thumbCache.value = { ...thumbCache.value, [id]: dataUrl }
+  } catch {
+    thumbFailed.value.add(id)
+  }
+}
+
+function onHeaderThumbError() {
+  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
+  const id = imageKeyId(url)
+  if (id) thumbFailed.value.add(id)
+}
+
+function closePosterPreview() {
+  posterPreview.value = null
+}
+
+/** 旧数据可能缺少 scheme，打开前补全。 */
+function normalizePosterURL(rawUrl: string): string {
+  const u = rawUrl.trim()
+  if (!u) return ''
+  if (u.startsWith('//')) return `https:${u}`
+  if (!u.includes('://')) return `https://${u}`
+  return u
 }
 
 async function openFolder(path: string) {
@@ -67,15 +311,6 @@ function formatTime(value: string) {
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString('zh-CN', { hour12: false })
 }
-
-onMounted(load)
-onUnmounted(() => {
-  if (debounce !== undefined) window.clearTimeout(debounce)
-})
-watch(keyword, () => {
-  if (debounce !== undefined) window.clearTimeout(debounce)
-  debounce = window.setTimeout(load, 300)
-})
 </script>
 
 <template>
@@ -83,11 +318,19 @@ watch(keyword, () => {
     <div class="page-head">
       <div>
         <h1 class="page-title">历史记录</h1>
-        <p class="page-subtitle">检索已整理影片、查看完整元数据与海报归档</p>
+        <p class="page-subtitle">检索已整理影片、查看完整元数据、编辑与导入导出</p>
       </div>
-      <button class="btn btn-ghost btn-sm" type="button" :disabled="loading" @click="load">
-        <span v-if="loading" class="spinner" />刷新
-      </button>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="importing || exporting" @click="exportDatabase">
+          <span v-if="exporting" class="spinner" />{{ exporting ? '导出中…' : '导出' }}
+        </button>
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="importing || exporting" @click="importDatabase">
+          <span v-if="importing" class="spinner" />{{ importing ? '导入中…' : '导入' }}
+        </button>
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="loading" @click="load">
+          <span v-if="loading" class="spinner" />刷新
+        </button>
+      </div>
     </div>
 
     <section class="glass-card card-pad">
@@ -150,6 +393,14 @@ watch(keyword, () => {
                   <button v-if="r.directoryPath" class="link-btn" type="button" @click="openFolder(r.directoryPath)">
                     打开
                   </button>
+                  <button
+                    class="link-btn link-danger"
+                    type="button"
+                    :disabled="deletingSid === r.sid"
+                    @click="removeRecord(r)"
+                  >
+                    {{ deletingSid === r.sid ? '删除中…' : '删除' }}
+                  </button>
                 </div>
               </td>
             </tr>
@@ -170,16 +421,67 @@ watch(keyword, () => {
       <div v-if="drawerOpen" class="drawer-mask" @click.self="drawerOpen = false">
         <aside class="drawer glass-card">
           <div class="drawer-head">
-            <h2 class="section-title">影片详情</h2>
-            <button class="btn btn-ghost btn-icon" type="button" @click="drawerOpen = false">×</button>
+            <h2 class="section-title">{{ editing ? '编辑记录' : '影片详情' }}</h2>
+            <div class="drawer-head-actions">
+              <template v-if="!editing && detail">
+                <button class="btn btn-sm" type="button" @click="startEdit">编辑</button>
+              </template>
+              <template v-else-if="draft">
+                <button class="btn btn-sm" type="button" :disabled="saving" @click="saveEdit">
+                  <span v-if="saving" class="spinner" />保存修改
+                </button>
+                <button class="btn btn-sm btn-ghost" type="button" :disabled="saving" @click="editing = false">取消</button>
+              </template>
+              <button class="btn btn-ghost btn-icon" type="button" @click="drawerOpen = false">×</button>
+            </div>
           </div>
           <div v-if="detailLoading" class="drawer-loading">
             <span class="spinner" /> 正在加载详情…
           </div>
+
+          <div v-else-if="draft" class="drawer-body">
+            <div class="edit-grid">
+              <label class="field"><span class="field-label">标题</span>
+                <input v-model="draft.title" class="input" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">原名</span>
+                <input v-model="draft.originalTitle" class="input" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">年份</span>
+                <input v-model="draft.year" class="input" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">评分</span>
+                <input v-model="draft.rating" class="input mono" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">IMDb ID</span>
+                <input v-model="draft.imdbId" class="input mono" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">片长（分钟）</span>
+                <input v-model.number="draft.runtime" type="number" min="0" class="input mono" /></label>
+              <label class="field"><span class="field-label">国家</span>
+                <input v-model="draft.country" class="input" spellcheck="false" /></label>
+              <label class="field"><span class="field-label">语言</span>
+                <input v-model="draft.language" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">整理目录</span>
+                <input v-model="draft.directoryPath" class="input mono" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">导演（逗号分隔）</span>
+                <input v-model="listDrafts.directors" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">主演（逗号分隔）</span>
+                <input v-model="listDrafts.actors" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">类型（逗号分隔）</span>
+                <input v-model="listDrafts.genres" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">上映日期（逗号分隔）</span>
+                <input v-model="listDrafts.releaseDates" class="input" spellcheck="false" /></label>
+              <label class="field wide"><span class="field-label">保留海报 URL（多个用 | 分隔）</span>
+                <textarea v-model="draft.posterUrls" class="textarea mono" rows="3" spellcheck="false"
+                  placeholder="https://img1.doubanio.com/...|https://img2.doubanio.com/..." /></label>
+              <label class="field wide"><span class="field-label">简介</span>
+                <textarea v-model="draft.description" class="textarea" rows="4" spellcheck="false" /></label>
+              <div class="field wide">
+                <span class="field-hint">获奖、海报记录与 SID 为只读，避免误改破坏数据关联。</span>
+              </div>
+            </div>
+          </div>
+
           <div v-else-if="detail" class="drawer-body">
-            <div class="detail-poster">
-              <img v-if="detail.posters?.[0]?.originalUrl || detail.posterUrl"
-                :src="detail.posters?.[0]?.originalUrl || detail.posterUrl" alt="海报" />
+            <div class="detail-poster" @click="openPoster(detail.posters?.[0]?.originalUrl || detail.posterUrl)">
+              <img v-if="headerThumbSrc" :src="headerThumbSrc" alt="海报"
+                @error="onHeaderThumbError" />
               <div v-else class="poster-placeholder">◈</div>
             </div>
             <div class="detail-title">{{ detail.title }}</div>
@@ -206,10 +508,12 @@ watch(keyword, () => {
             <div v-if="detail.posters?.length" class="detail-section">
               <div class="detail-label">海报归档（{{ detail.posters.length }}）</div>
               <div class="poster-wall">
-                <a v-for="p in detail.posters" :key="p.id" :href="p.originalUrl" target="_blank"
-                  :title="p.title">
-                  <img :src="p.thumbnailUrl || p.originalUrl" :alt="p.title" />
-                </a>
+                <button v-for="p in detail.posters" :key="p.id" type="button" class="poster-tile"
+                  :title="p.title" @click="openPosterRecord(p)">
+                  <img v-if="thumbSrc(p)" :src="thumbSrc(p)" :alt="p.title" loading="lazy"
+                    @error="onThumbError(p)" />
+                  <span v-else class="poster-tile-fallback">◈</span>
+                </button>
               </div>
             </div>
             <div v-if="detail.directoryPath" class="detail-section">
@@ -221,6 +525,22 @@ watch(keyword, () => {
         </aside>
       </div>
     </Transition>
+
+    <teleport to="body">
+      <div v-if="posterPreview || posterLoading" class="poster-mask" @click.self="closePosterPreview">
+        <div class="poster-modal">
+          <div v-if="posterLoading" class="glass-card card-pad empty-state">
+            <span class="spinner" /> 正在加载海报…
+          </div>
+          <template v-else>
+            <div class="glass-card poster-frame">
+              <img :src="posterPreview ?? ''" alt="海报预览" class="poster-image" />
+            </div>
+            <button class="btn btn-ghost poster-close" type="button" @click="closePosterPreview">关闭预览</button>
+          </template>
+        </div>
+      </div>
+    </teleport>
   </div>
 </template>
 
@@ -247,6 +567,110 @@ watch(keyword, () => {
   color: var(--gold-1);
   font-weight: 600;
   font-size: 14px;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.field.wide {
+  grid-column: 1 / -1;
+}
+.detail-poster {
+  cursor: pointer;
+}
+.poster-tile {
+  display: block;
+  padding: 0;
+  aspect-ratio: 2 / 3;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: rgba(11, 15, 26, 0.6);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease), border-color 0.2s;
+}
+.poster-tile:hover {
+  transform: translateY(-3px);
+  border-color: var(--gold-1);
+}
+.poster-tile-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 22px;
+  color: var(--text-3);
+}
+.poster-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.poster-wall {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+/* 海报内置预览弹窗：盖在详情抽屉（z-index 100）之上。 */
+.poster-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 8, 15, 0.6);
+  backdrop-filter: blur(6px);
+}
+.poster-modal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 80px);
+}
+.poster-frame {
+  padding: 10px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 140px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.poster-image {
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  border-radius: 8px;
+  display: block;
+  user-select: text;
+}
+.poster-close {
+  min-width: 120px;
+}
+.link-btn.link-danger {
+  color: #f87171;
+}
+.link-btn.link-danger:hover {
+  color: #fca5a5;
 }
 .ops {
   display: flex;
@@ -383,28 +807,6 @@ watch(keyword, () => {
   font-size: 11px;
   word-break: break-all;
   user-select: text;
-}
-.poster-wall {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-}
-.poster-wall a {
-  display: block;
-  aspect-ratio: 2 / 3;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  transition: transform 0.2s var(--ease), border-color 0.2s;
-}
-.poster-wall a:hover {
-  transform: translateY(-3px);
-  border-color: var(--gold-1);
-}
-.poster-wall img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 .drawer-enter-active,
 .drawer-leave-active {

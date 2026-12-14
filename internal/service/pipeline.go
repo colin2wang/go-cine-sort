@@ -18,6 +18,7 @@ import (
 	"go-cine-sort/internal/organizer"
 	"go-cine-sort/internal/scanner"
 	"go-cine-sort/internal/store"
+	"go-cine-sort/internal/thumb"
 )
 
 // Events are optional callbacks wired to Wails runtime.EventsEmit by app.go.
@@ -40,6 +41,8 @@ type Service struct {
 	imdb      *imdb.Rating
 	org       *organizer.Organizer
 	store     *store.Store
+	thumbs    *thumb.Store
+	generator *thumb.Generator
 	events    Events
 
 	baseCtx context.Context
@@ -61,6 +64,12 @@ func New(cfg *config.AppConfig, log *logging.Logger, events Events) (*Service, e
 	if err != nil {
 		return nil, err
 	}
+	thumbPath := filepath.Join(cfg.DataDir, "thumbs.db")
+	ts, err := thumb.Open(thumbPath, log)
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
 	posters := douban.NewPosters(net, log)
 	posters.SetFormat(cfg.PosterFormat)
 	return &Service{
@@ -75,12 +84,20 @@ func New(cfg *config.AppConfig, log *logging.Logger, events Events) (*Service, e
 		imdb:      imdb.NewRating(net, log),
 		org:       organizer.New(cfg, log),
 		store:     st,
+		thumbs:    ts,
+		generator: thumb.NewGenerator(ts, net, log, cfg.ThumbHeight),
 		events:    events,
 		baseCtx:   context.Background(),
 	}, nil
 }
 
-func (s *Service) Close() error { return s.store.Close() }
+func (s *Service) Close() error {
+	err := s.store.Close()
+	if terr := s.thumbs.Close(); terr != nil && err == nil {
+		err = terr
+	}
+	return err
+}
 
 // SetContext supplies the Wails application context used for event emission
 // and as the parent of every cancellable task.
@@ -100,6 +117,7 @@ func (s *Service) ReloadConfig(cfg *config.AppConfig) error {
 	s.cfg = cfg
 	s.org.SetConfig(cfg)
 	s.posters.SetFormat(cfg.PosterFormat)
+	s.generator.SetMaxHeight(cfg.ThumbHeight)
 	return nil
 }
 
@@ -146,6 +164,13 @@ func (s *Service) ExportDatabase(ctx context.Context) ([]model.ExportedMovie, er
 // window without touching the external browser.
 func (s *Service) FetchPosterImage(ctx context.Context, rawURL string) (string, error) {
 	return s.posters.FetchImage(ctx, rawURL)
+}
+
+// FetchPosterFile reads an already-downloaded poster from disk (inside the
+// application data directory) and returns it as a data URL for the internal
+// preview window.
+func (s *Service) FetchPosterFile(ctx context.Context, localPath string) (string, error) {
+	return s.posters.FetchLocalImage(s.cfg.DataDir, localPath)
 }
 
 // ImportDatabase inserts movies that are not in the database yet. SIDs that
@@ -196,6 +221,45 @@ func (s *Service) ImportDatabase(ctx context.Context, movies []model.ExportedMov
 
 func (s *Service) Stats(ctx context.Context) (model.HistoryStats, error) {
 	return s.store.Stats(ctx)
+}
+
+// EnsureThumbnail returns the data URL for one image-name keyed thumbnail,
+// generating and storing it on first miss. localPath (an already-downloaded
+// poster) takes precedence over sourceURL.
+func (s *Service) EnsureThumbnail(ctx context.Context, id, localPath, sourceURL string) (string, error) {
+	return s.generator.EnsureThumb(ctx, id, localPath, sourceURL)
+}
+
+// ThumbList returns thumbnail metadata (newest first); withData embeds the JPEG
+// bytes so the caller can render data URLs without a second round trip.
+func (s *Service) ThumbList(ctx context.Context, keyword string, withData bool) ([]model.ThumbRecord, error) {
+	return s.thumbs.List(ctx, keyword, withData)
+}
+
+// ThumbStats reports thumbnail database counters.
+func (s *Service) ThumbStats(ctx context.Context) (model.ThumbStats, error) {
+	st, err := s.thumbs.Stats(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.DatabasePath = filepath.Join(s.cfg.DataDir, "thumbs.db")
+	return st, nil
+}
+
+// DeleteThumb removes one thumbnail by image name.
+func (s *Service) DeleteThumb(ctx context.Context, id string) (bool, error) {
+	return s.thumbs.Delete(ctx, id)
+}
+
+// ExportThumbs loads every thumbnail (base64 bytes) for the JSON export format.
+func (s *Service) ExportThumbs(ctx context.Context) ([]model.ExportedThumb, error) {
+	return s.thumbs.ExportAll(ctx)
+}
+
+// ImportThumbs inserts thumbnails not stored yet, deduplicating by id against
+// the database and within the file (first occurrence wins).
+func (s *Service) ImportThumbs(ctx context.Context, thumbs []model.ExportedThumb) (model.ImportResult, error) {
+	return s.thumbs.Import(ctx, thumbs)
 }
 
 // CacheList returns summaries of all cached HTTP responses.

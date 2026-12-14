@@ -486,3 +486,129 @@ func (a *App) PreviewPoster(rawURL string) (string, error) {
 	}
 	return dataURL, err
 }
+
+// PreviewPosterFile reads an already-downloaded poster from disk and returns it
+// as a data URL, so archive thumbnails render without hitting the CDN (which
+// blocks hotlinks). Paths outside the application data directory are rejected
+// inside the service layer.
+func (a *App) PreviewPosterFile(localPath string) (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	dataURL, err := a.svc.FetchPosterFile(a.ctx, localPath)
+	if err == nil {
+		a.log.Info("app", "本地海报预览已加载 %s", localPath)
+	}
+	return dataURL, err
+}
+
+// EnsureThumbnail returns the data URL of a thumbnail database entry keyed by
+// the source image name (e.g. "p2638827823"), generating and storing it on
+// first miss. localPath (an already-downloaded poster) takes precedence over
+// sourceURL.
+func (a *App) EnsureThumbnail(id, localPath, sourceURL string) (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	dataURL, err := a.svc.EnsureThumbnail(a.ctx, id, localPath, sourceURL)
+	if err == nil {
+		a.log.Info("app", "缩略图已就绪 %s", id)
+	}
+	return dataURL, err
+}
+
+// ListThumbnails returns thumbnail metadata (newest first); withData embeds the
+// JPEG bytes so the management grid can render data URLs in one round trip.
+func (a *App) ListThumbnails(keyword string, withData bool) ([]model.ThumbRecord, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	return a.svc.ThumbList(a.ctx, keyword, withData)
+}
+
+// GetThumbStats reports thumbnail database counters.
+func (a *App) GetThumbStats() (model.ThumbStats, error) {
+	if err := a.ready(); err != nil {
+		return model.ThumbStats{}, err
+	}
+	return a.svc.ThumbStats(a.ctx)
+}
+
+// DeleteThumbnail removes one thumbnail by image name.
+func (a *App) DeleteThumbnail(id string) (bool, error) {
+	if err := a.ready(); err != nil {
+		return false, err
+	}
+	deleted, err := a.svc.DeleteThumb(a.ctx, id)
+	if err == nil && deleted {
+		a.log.Info("app", "缩略图已删除 %s", id)
+	}
+	return deleted, err
+}
+
+// ThumbExport asks for a JSON file path and writes every thumbnail (base64
+// bytes) to it. Returns an empty path when the dialog is cancelled.
+func (a *App) ThumbExport() (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	path, err := a.application.Dialog.SaveFile().
+		SetMessage("导出缩略图库").
+		SetFilename(fmt.Sprintf("cine-sort-thumbs-%s.json", time.Now().Format("20060102-150405"))).
+		AddFilter("JSON 数据文件", "*.json").
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil
+	}
+	thumbs, err := a.svc.ExportThumbs(a.ctx)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(model.ThumbDatabaseFile{Version: 1, Thumbs: thumbs}, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("序列化导出数据失败: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写入导出文件失败: %w", err)
+	}
+	a.log.Info("app", "缩略图库已导出 %d 条到 %s", len(thumbs), path)
+	return path, nil
+}
+
+// ThumbImport asks for a JSON file and inserts thumbnails whose ids are not
+// stored yet (deduplicated by id, both against the database and within the file).
+func (a *App) ThumbImport() (model.ImportResult, error) {
+	if err := a.ready(); err != nil {
+		return model.ImportResult{}, err
+	}
+	path, err := a.application.Dialog.OpenFile().
+		SetTitle("导入缩略图库").
+		AddFilter("JSON 数据文件", "*.json").
+		CanChooseFiles(true).
+		CanChooseDirectories(false).
+		PromptForSingleSelection()
+	if err != nil {
+		return model.ImportResult{}, err
+	}
+	if strings.TrimSpace(path) == "" {
+		return model.ImportResult{}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return model.ImportResult{}, fmt.Errorf("读取导入文件失败: %w", err)
+	}
+	var file model.ThumbDatabaseFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return model.ImportResult{}, fmt.Errorf("解析导入文件失败: %w", err)
+	}
+	result, err := a.svc.ImportThumbs(a.ctx, file.Thumbs)
+	if err == nil {
+		a.log.Info("app", "缩略图库导入完成：共 %d 条，导入 %d 条，跳过 %d 条",
+			result.Total, result.Imported, result.Skipped)
+	}
+	return result, err
+}

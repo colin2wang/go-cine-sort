@@ -27,9 +27,9 @@ const groups = [
         icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l4 2',
       },
       {
-        path: '/database',
-        label: '数据库管理',
-        icon: 'M5 3h14v18H5zM9 7h6M9 11h6M9 15h4M8 3v18',
+        path: '/thumbs',
+        label: '缩略图库',
+        icon: 'M4 5h16v14H4zM4 9h16M9 5v14M14 5v14',
       },
       {
         path: '/cache',

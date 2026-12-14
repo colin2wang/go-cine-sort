@@ -70,10 +70,15 @@ type AppConfig struct {
 	DownloadPosters  bool                `yaml:"download_posters" json:"downloadPosters"`
 	PosterFormat     string              `yaml:"poster_format" json:"posterFormat"`
 	FetchIMDb        bool                `yaml:"fetch_imdb" json:"fetchImdb"`
-	Extensions       []string            `yaml:"extensions" json:"extensions"`
-	CleanupPatterns  []string            `yaml:"cleanup_patterns" json:"cleanupPatterns"`
-	TechPatterns     []string            `yaml:"tech_patterns" json:"techPatterns"`
-	LanguagePatterns []string            `yaml:"language_patterns" json:"languagePatterns"`
+	// 电影扫描器的文件识别与标题清洗规则（持久化在 movie.yml）。
+	Extensions       []string `yaml:"extensions" json:"extensions"`
+	CleanupPatterns  []string `yaml:"cleanup_patterns" json:"cleanupPatterns"`
+	TechPatterns     []string `yaml:"tech_patterns" json:"techPatterns"`
+	LanguagePatterns []string `yaml:"language_patterns" json:"languagePatterns"`
+	// 视频批量整理页的配置（持久化在 video.yml）。
+	MediaVideoExtensions []string `yaml:"media_extensions" json:"mediaVideoExtensions"`
+	// 缩略图最大高度（像素），持久化在 movie.yml；<=0 时使用内置默认 200。
+	ThumbHeight int `yaml:"thumb_height" json:"thumbHeight"`
 
 	// Resolved paths are runtime-only and never persisted.
 	ConfigPath string `yaml:"-" json:"configPath"`
@@ -116,26 +121,31 @@ func ConfigsDir() (string, error) {
 	return filepath.Join(dir, "configs"), nil
 }
 
-// configFiles maps each config file name to the AppConfig it persists.
+// configSections maps each config file name to the struct it persists.
+// movie.yml holds the movie archive settings plus the scanner's file
+// recognition / title cleaning rules; video.yml holds the video tidy page.
+// These structs must stay in sync with templates/*.yml.tmpl.
 func configSections(cfg *AppConfig) map[string]any {
 	type movieSection struct {
-		MovieFolder      string `yaml:"movie_folder"`
-		DirectoryFormat  string `yaml:"directory_format"`
-		Recursive        bool   `yaml:"recursive"`
-		PreferSourceDir  bool   `yaml:"prefer_source_dir"`
-		ArchiveMove      bool   `yaml:"archive_move"`
-		ConflictStrategy string `yaml:"conflict_strategy"`
-		CreateRatingFile bool   `yaml:"create_rating_file"`
-		CreateSIDFile    bool   `yaml:"create_sid_file"`
-		DownloadPosters  bool   `yaml:"download_posters"`
-		PosterFormat     string `yaml:"poster_format"`
-		FetchIMDb        bool   `yaml:"fetch_imdb"`
-	}
-	type videoSection struct {
+		MovieFolder      string   `yaml:"movie_folder"`
+		DirectoryFormat  string   `yaml:"directory_format"`
+		Recursive        bool     `yaml:"recursive"`
+		PreferSourceDir  bool     `yaml:"prefer_source_dir"`
+		ArchiveMove      bool     `yaml:"archive_move"`
+		ConflictStrategy string   `yaml:"conflict_strategy"`
+		CreateRatingFile bool     `yaml:"create_rating_file"`
+		CreateSIDFile    bool     `yaml:"create_sid_file"`
+		DownloadPosters  bool     `yaml:"download_posters"`
+		PosterFormat     string   `yaml:"poster_format"`
+		FetchIMDb        bool     `yaml:"fetch_imdb"`
 		Extensions       []string `yaml:"extensions"`
 		CleanupPatterns  []string `yaml:"cleanup_patterns"`
 		TechPatterns     []string `yaml:"tech_patterns"`
 		LanguagePatterns []string `yaml:"language_patterns"`
+		ThumbHeight      int      `yaml:"thumb_height"`
+	}
+	type videoSection struct {
+		MediaVideoExtensions []string `yaml:"media_extensions"`
 	}
 	type youtubeSection struct {
 		YouTubeSourceDir string              `yaml:"youtube_source_dir"`
@@ -154,12 +164,14 @@ func configSections(cfg *AppConfig) map[string]any {
 			DownloadPosters:  cfg.DownloadPosters,
 			PosterFormat:     cfg.PosterFormat,
 			FetchIMDb:        cfg.FetchIMDb,
-		},
-		"video.yml": videoSection{
 			Extensions:       cfg.Extensions,
 			CleanupPatterns:  cfg.CleanupPatterns,
 			TechPatterns:     cfg.TechPatterns,
 			LanguagePatterns: cfg.LanguagePatterns,
+			ThumbHeight:      cfg.ThumbHeight,
+		},
+		"video.yml": videoSection{
+			MediaVideoExtensions: cfg.MediaVideoExtensions,
 		},
 		"youtube.yml": youtubeSection{
 			YouTubeSourceDir: cfg.YouTubeSourceDir,
@@ -168,12 +180,91 @@ func configSections(cfg *AppConfig) map[string]any {
 	}
 }
 
-func fileHeaders() map[string]string {
-	return map[string]string{
-		"movie.yml":   "# Cine Sort 电影配置 — 由「设置 · 电影」页生成，也可手工编辑\n# 目录名模板可用变量：{chinese_title} / {english_title} / {year}\n\n",
-		"video.yml":   "# Cine Sort 视频配置 — 由「设置 · 视频」页生成，也可手工编辑\n\n",
-		"youtube.yml": "# Cine Sort YouTube 配置 — 由「设置 · YouTube」页生成，也可手工编辑\n\n",
+// templateHeader returns the leading comment block of templates/<name>.yml.tmpl
+// (lines starting with "#", including blank separator lines between them), so
+// every persisted config file carries the same explanatory header as the
+// template it was seeded from. A template without a header yields an empty string.
+func templateHeader(name string) []byte {
+	data, err := readTemplate(name + ".tmpl")
+	if err != nil {
+		return nil
 	}
+	var header []byte
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		header = append(header, line...)
+		header = append(header, '\n')
+		// Keep one blank line after the comment block for readability.
+		if i+1 < len(lines) && strings.TrimSpace(lines[i+1]) == "" {
+			header = append(header, '\n')
+			break
+		}
+	}
+	return header
+}
+
+// legacyVideoKeys maps the scan-rule keys of the old video.yml (before they
+// were merged into movie.yml) onto the AppConfig fields they fill.
+var legacyVideoKeys = []string{
+	"extensions", "cleanup_patterns", "tech_patterns", "language_patterns",
+}
+
+// seedFromTemplates writes the embedded templates into the configs directory
+// as the initial movie.yml / video.yml / youtube.yml. Existing files are never
+// overwritten; a template that fails to copy aborts the seeding.
+func seedFromTemplates(cdir string) error {
+	if err := os.MkdirAll(cdir, 0o755); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	names := []string{"movie.yml", "video.yml", "youtube.yml"}
+	for _, name := range names {
+		data, err := readTemplate(name + ".tmpl")
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(cdir, name)
+		if _, err := os.Stat(path); err == nil {
+			continue
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return fmt.Errorf("seed config %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// migrateLegacyVideoFile reads a pre-merge video.yml whose top level still holds
+// the scan-rule keys and unmarshals those keys into cfg. The old file is left on
+// disk untouched; the next Save rewrites video.yml with the new media_* schema.
+// Files that do not exist, fail to parse or contain no legacy keys are ignored
+// silently — the current schema already covers them.
+func migrateLegacyVideoFile(cdir string, cfg *AppConfig) {
+	data, err := os.ReadFile(filepath.Join(cdir, "video.yml"))
+	if err != nil {
+		return
+	}
+	var probe map[string]any
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return
+	}
+	found := false
+	for _, key := range legacyVideoKeys {
+		if _, ok := probe[key]; ok {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	_ = yaml.Unmarshal(data, cfg)
 }
 
 // Load reads the per-domain config files under configs/. Missing keys keep
@@ -207,12 +298,17 @@ func Load() (*AppConfig, error) {
 			continue
 		}
 		loaded = true
+		if name == "video.yml" {
+			migrateLegacyVideoFile(cdir, &cfg)
+			continue
+		}
 		if err := yaml.Unmarshal(data, &cfg); err != nil {
 			return nil, fmt.Errorf("parse config %s: %w", name, err)
 		}
 	}
 
-	// No configs/ files yet: migrate a legacy config.yml, or write defaults.
+	// No configs/ files yet: migrate a legacy config.yml, or seed the files
+	// from the embedded templates so the user gets the documented defaults.
 	if !loaded {
 		legacy, err := os.ReadFile(filepath.Join(dir, "config.yml"))
 		switch {
@@ -220,10 +316,35 @@ func Load() (*AppConfig, error) {
 			if err := yaml.Unmarshal(legacy, &cfg); err != nil {
 				return nil, fmt.Errorf("parse legacy config.yml: %w", err)
 			}
-		case os.IsNotExist(err):
 			if err := Save(&cfg); err != nil {
 				return nil, err
 			}
+			return &cfg, nil
+		case os.IsNotExist(err):
+			if err := seedFromTemplates(cdir); err != nil {
+				return nil, err
+			}
+			// Re-read what the templates just wrote so in-memory values match disk.
+			cfg, err = Defaults()
+			if err != nil {
+				return nil, err
+			}
+			for name := range configSections(&cfg) {
+				data, err := os.ReadFile(filepath.Join(cdir, name))
+				if err != nil {
+					return nil, fmt.Errorf("read seeded config %s: %w", name, err)
+				}
+				if name == "video.yml" {
+					migrateLegacyVideoFile(cdir, &cfg)
+					continue
+				}
+				if err := yaml.Unmarshal(data, &cfg); err != nil {
+					return nil, fmt.Errorf("parse seeded config %s: %w", name, err)
+				}
+			}
+			cfg.ConfigPath = cdir
+			cfg.DataDir = dir
+			cfg.normalize()
 			return &cfg, nil
 		default:
 			return nil, fmt.Errorf("read legacy config.yml: %w", err)
@@ -250,13 +371,12 @@ func Save(cfg *AppConfig) error {
 	cfg.normalize()
 
 	files := configSections(cfg)
-	headers := fileHeaders()
 	for name, section := range files {
 		out, err := yaml.Marshal(section)
 		if err != nil {
 			return fmt.Errorf("marshal %s: %w", name, err)
 		}
-		content := append([]byte(headers[name]), out...)
+		content := append(templateHeader(name), out...)
 		path := filepath.Join(cdir, name)
 		// 内容未变化时跳过写入，避免不必要地更新无关配置文件。
 		if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, content) {
@@ -285,6 +405,9 @@ func (c *AppConfig) normalize() {
 			c.Extensions = append([]string(nil), rules.Extensions...)
 		}
 	}
+	if len(c.MediaVideoExtensions) == 0 {
+		c.MediaVideoExtensions = append([]string(nil), DefaultMediaVideoExtensions...)
+	}
 	seen := make(map[string]struct{}, len(c.Extensions))
 	normalized := make([]string, 0, len(c.Extensions))
 	for _, ext := range c.Extensions {
@@ -302,7 +425,33 @@ func (c *AppConfig) normalize() {
 		normalized = append(normalized, e)
 	}
 	c.Extensions = normalized
+	c.MediaVideoExtensions = normalizeExtensions(c.MediaVideoExtensions)
 	c.UploaderRename = normalizeUploaderRenames(c.UploaderRename)
+	if c.ThumbHeight <= 0 {
+		c.ThumbHeight = DefaultThumbHeight
+	}
+}
+
+// normalizeExtensions lowercases, deduplicates and dot-prefixes one extension
+// list, dropping empty entries.
+func normalizeExtensions(exts []string) []string {
+	seen := make(map[string]struct{}, len(exts))
+	normalized := make([]string, 0, len(exts))
+	for _, ext := range exts {
+		e := strings.ToLower(strings.TrimSpace(ext))
+		if e == "" {
+			continue
+		}
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
+		if _, ok := seen[e]; ok {
+			continue
+		}
+		seen[e] = struct{}{}
+		normalized = append(normalized, e)
+	}
+	return normalized
 }
 
 // normalizeUploaderRenames drops rules without a target or any source name,
