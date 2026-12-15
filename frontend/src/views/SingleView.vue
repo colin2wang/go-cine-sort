@@ -6,6 +6,7 @@ import { notify, reportError } from '@/store/toast'
 import type { AppConfig, MovieDetail, ProcessResult } from '@/types'
 
 const sid = ref('')
+const outputDir = ref('')
 const cfg = ref<AppConfig | null>(null)
 const busy = ref(false)
 const result = ref<ProcessResult | null>(null)
@@ -69,7 +70,7 @@ async function run() {
   posterBroken.value = false
   pushLocalLog('INFO', `开始处理 SID ${sid.value.trim()}`, 'ui')
   try {
-    const r = await api.processBySID(sid.value.trim())
+    const r = await api.processBySID(sid.value.trim(), outputDir.value.trim() || undefined)
     result.value = r
     if (r.success) {
       notify(`整理完成：${r.title || r.movieName}`, 'success')
@@ -130,6 +131,14 @@ async function openFolder() {
       <p class="field-hint" style="margin-top: 10px">
         支持从剪贴板粘贴纯数字 SID；也可在豆瓣影片页 URL 中找到，例如 /subject/<span class="accent">1292052</span>/
       </p>
+      <div class="field" style="margin-top: 14px">
+        <span class="field-label">文件夹输出目录</span>
+        <input v-model="outputDir" class="input mono" placeholder="留空则使用全局配置" spellcheck="false"
+          :disabled="busy" />
+        <p class="field-hint" style="margin-top: 6px">
+          可选。指定本次整理的输出目录，覆盖全局配置；留空时使用应用配置中的电影文件夹。
+        </p>
+      </div>
     </section>
 
     <div class="grid-2 single-grid">

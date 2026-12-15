@@ -75,7 +75,7 @@ export const api = {
     ScanDirectory(dir, recursive) as Promise<MovieFileInfo[]>,
   startBatch: (dir: string, recursive: boolean, filePaths: string[], overrides: Record<string, MovieInfoOverride> = {}) =>
     StartBatch(dir, recursive, filePaths, overrides) as Promise<void>,
-  processBySID: (sid: string) => ProcessBySID(sid) as Promise<ProcessResult>,
+  processBySID: (sid: string, outputDir?: string) => ProcessBySID(sid, outputDir ?? "") as Promise<ProcessResult>,
   cancelTask: () => CancelTask() as Promise<boolean>,
   listHistory: (keyword: string) => ListHistory(keyword) as Promise<MovieRecord[]>,
   getHistoryDetail: (sid: string) => GetHistoryDetail(sid) as Promise<MovieDetail>,

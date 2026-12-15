@@ -351,7 +351,7 @@ func (s *Service) StartBatch(dir string, recursive bool, filePaths []string, ove
 }
 
 // ProcessBySID runs synchronously for the single-movie page.
-func (s *Service) ProcessBySID(sid string) (model.ProcessResult, error) {
+func (s *Service) ProcessBySID(sid string, outputDir string) (model.ProcessResult, error) {
 	ctx, cancel, err := s.begin()
 	if err != nil {
 		return model.ProcessResult{}, err
@@ -359,7 +359,7 @@ func (s *Service) ProcessBySID(sid string) (model.ProcessResult, error) {
 	defer s.end(cancel)
 
 	s.emitProgress(model.TaskProgress{Total: 1, Stage: "抓取影片信息"})
-	result := s.processSID(ctx, sid, nil)
+	result := s.processSID(ctx, sid, nil, outputDir)
 	s.emitItem(result)
 	progress := model.TaskProgress{
 		Total: 1, Completed: 1, Stage: "已完成", Percent: 100,

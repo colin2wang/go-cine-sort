@@ -195,7 +195,7 @@ func (a *App) StartBatch(dir string, recursive bool, filePaths []string, overrid
 	return a.svc.StartBatch(dir, recursive, filePaths, overrides)
 }
 
-func (a *App) ProcessBySID(sid string) (model.ProcessResult, error) {
+func (a *App) ProcessBySID(sid string, outputDir string) (model.ProcessResult, error) {
 	if err := a.ready(); err != nil {
 		return model.ProcessResult{}, err
 	}
@@ -203,7 +203,7 @@ func (a *App) ProcessBySID(sid string) (model.ProcessResult, error) {
 	if !onlyDigits(sid) {
 		return model.ProcessResult{}, fmt.Errorf("SID 必须是数字，收到 %q", sid)
 	}
-	return a.svc.ProcessBySID(sid)
+	return a.svc.ProcessBySID(sid, outputDir)
 }
 
 func onlyDigits(s string) bool {

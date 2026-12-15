@@ -115,7 +115,7 @@ func (s *Service) processFile(ctx context.Context, file model.MovieFileInfo) mod
 		details.OriginalTitle = search.OriginalTitle
 	}
 
-	outcome, err := s.finish(ctx, details, file.FilePath)
+	outcome, err := s.finish(ctx, details, file.FilePath, "")
 	result.Directory = outcome.dir
 	result.VideoPath = outcome.videoPath
 	result.PosterCount = outcome.posterCount
@@ -134,7 +134,7 @@ func (s *Service) processFile(ctx context.Context, file model.MovieFileInfo) mod
 	return result
 }
 
-func (s *Service) processSID(ctx context.Context, sid string, sourcePath *string) model.ProcessResult {
+func (s *Service) processSID(ctx context.Context, sid string, sourcePath *string, outputDir string) model.ProcessResult {
 	result := model.ProcessResult{}
 	details, err := s.details.ParseAndFetch(ctx, sid)
 	if err != nil {
@@ -147,7 +147,7 @@ func (s *Service) processSID(ctx context.Context, sid string, sourcePath *string
 	if sourcePath != nil {
 		source = *sourcePath
 	}
-	outcome, err := s.finish(ctx, details, source)
+	outcome, err := s.finish(ctx, details, source, outputDir)
 	result.Directory = outcome.dir
 	result.VideoPath = outcome.videoPath
 	result.PosterCount = outcome.posterCount
@@ -177,14 +177,17 @@ type finishOutcome struct {
 // finish creates the directory, writes metadata, downloads posters, archives
 // the video and persists everything. Non-critical failures are returned as
 // warnings; database and directory failures abort as errors.
-func (s *Service) finish(ctx context.Context, details model.MovieDetails, sourcePath string) (finishOutcome, error) {
+func (s *Service) finish(ctx context.Context, details model.MovieDetails, sourcePath string, outputDir string) (finishOutcome, error) {
 	out := finishOutcome{warnings: []string{}}
 
-	// prefer_source_dir: the organized directory prefers the source video's own
-	// directory; single-SID runs without a source file fall back to MovieFolder
-	// or, when it is empty/unavailable, to exeDir/downloads.
-	base := ""
-	if s.cfg.PreferSourceDir && sourcePath != "" {
+	// Output directory priority: explicit override > prefer_source_dir > MovieFolder
+	var base string
+	if outputDir != "" {
+		base = outputDir
+	} else if s.cfg.PreferSourceDir && sourcePath != "" {
+		// prefer_source_dir: the organized directory prefers the source video's own
+		// directory; single-SID runs without a source file fall back to MovieFolder
+		// or, when it is empty/unavailable, to exeDir/downloads.
 		base = filepath.Dir(sourcePath)
 	}
 	var dir string
