@@ -2,7 +2,7 @@
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '@/api'
 import { notify, reportError } from '@/store/toast'
-import type { HistoryStats, MovieDetail, MovieRecord, PosterRecord } from '@/types'
+import type { HistoryStats, MovieDetail, MovieRecord, PosterRecord, ThumbRecord } from '@/types'
 
 const keyword = ref('')
 const sortBy = ref<'newest' | 'rating'>('newest')
@@ -112,6 +112,8 @@ async function openDetail(sid: string) {
   try {
     detail.value = await api.getHistoryDetail(sid)
     if (detail.value?.posters?.length) void loadThumbs(detail.value.posters)
+    for (const p of detail.value?.posters ?? []) void probeThumbMeta(p.originalUrl)
+    if (detail.value?.posterUrl) void probeThumbMeta(detail.value.posterUrl)
     void loadHeaderThumb()
   } catch (e) {
     reportError(e, '读取详情失败')
@@ -200,23 +202,14 @@ async function openPoster(rawUrl: string) {
   }
 }
 
-/** 点击海报归档缩略图：优先打开本地已下载文件，失败回退原始 URL。 */
+/** 点击海报归档缩略图：统一走网络下载（后端带 Referer + CDN 回退），不读本地文件。 */
 async function openPosterRecord(p: PosterRecord) {
   if (posterLoading.value) return
   posterLoading.value = true
   try {
-    if (p.localPath) {
-      posterPreview.value = await api.previewPosterFile(p.localPath)
-    } else {
-      posterPreview.value = await api.previewPoster(normalizePosterURL(p.originalUrl))
-    }
+    posterPreview.value = await api.previewPoster(normalizePosterURL(p.originalUrl))
   } catch (e) {
-    // 本地读取失败时回退到 URL 下载（带 Referer + CDN 回退）。
-    try {
-      posterPreview.value = await api.previewPoster(normalizePosterURL(p.originalUrl))
-    } catch {
-      reportError(e, '加载海报预览失败')
-    }
+    reportError(e, '加载海报预览失败')
   } finally {
     posterLoading.value = false
   }
@@ -239,13 +232,13 @@ function thumbSrc(p: PosterRecord): string {
   return thumbCache.value[id] ?? ''
 }
 
-/** 详情加载后懒生成缩略图：存在直接返回，不存在则缩放原图后入库（fire-and-forget）。 */
+/** 详情加载后懒生成缩略图：存在直接返回，不存在则下载原图缩放后入库（fire-and-forget）。 */
 async function loadThumbs(list: PosterRecord[]) {
   for (const p of list) {
     const id = imageKeyId(p.originalUrl)
     if (!id || thumbCache.value[id] !== undefined || thumbFailed.value.has(id)) continue
     try {
-      const dataUrl = await api.ensureThumbnail(id, p.localPath, p.originalUrl)
+      const dataUrl = await api.ensureThumbnail(id, p.originalUrl)
       thumbCache.value = { ...thumbCache.value, [id]: dataUrl }
     } catch {
       thumbFailed.value.add(id)
@@ -258,20 +251,50 @@ function onThumbError(p: PosterRecord) {
   if (id) thumbFailed.value.add(id)
 }
 
-/** 头部海报（第一张归档海报或主 posterUrl）的缩略图 data URL。 */
+/** 头部海报 URL：在归档海报与主 posterUrl 中优先选竖图（高度 > 宽度），否则用第一张。 */
+const headerPosterUrl = computed(() => {
+  const candidates = [
+    ...(detail.value?.posters?.map((p) => p.originalUrl) ?? []),
+    ...(detail.value?.posterUrl ? [detail.value.posterUrl] : []),
+  ].filter(Boolean)
+  const portrait = candidates.filter((u) => isPortraitImage(u))
+  return portrait[0] ?? candidates[0] ?? ''
+})
+
+/** 从缩略图数据库记录的宽高判断是否竖图；无记录返回 false。 */
+const thumbMetaCache = ref<Record<string, ThumbRecord | null>>({})
+
+function isPortraitImage(rawUrl: string): boolean {
+  const id = imageKeyId(rawUrl)
+  if (!id) return false
+  const rec = thumbMetaCache.value[id]
+  return !!rec && rec.height > rec.width
+}
+
+async function probeThumbMeta(rawUrl: string) {
+  const id = imageKeyId(rawUrl)
+  if (!id || thumbMetaCache.value[id] !== undefined) return
+  try {
+    thumbMetaCache.value = { ...thumbMetaCache.value, [id]: await api.getThumbMeta(id) }
+  } catch {
+    thumbMetaCache.value = { ...thumbMetaCache.value, [id]: null }
+  }
+  // 元数据就绪后头部选择可能变化，立即触发一次缩略图加载。
+  void loadHeaderThumb()
+}
+
+/** 头部海报的缩略图 data URL；未生成或失败的返回空（显示占位）。 */
 const headerThumbSrc = computed(() => {
-  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
-  const id = imageKeyId(url)
+  const id = imageKeyId(headerPosterUrl.value)
   return id ? thumbCache.value[id] ?? '' : ''
 })
 
 async function loadHeaderThumb() {
-  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
+  const url = headerPosterUrl.value
   const id = imageKeyId(url)
   if (!id || thumbCache.value[id] !== undefined || thumbFailed.value.has(id)) return
-  const localPath = detail.value?.posters?.[0]?.localPath || ''
   try {
-    const dataUrl = await api.ensureThumbnail(id, localPath, url)
+    const dataUrl = await api.ensureThumbnail(id, url)
     thumbCache.value = { ...thumbCache.value, [id]: dataUrl }
   } catch {
     thumbFailed.value.add(id)
@@ -279,8 +302,7 @@ async function loadHeaderThumb() {
 }
 
 function onHeaderThumbError() {
-  const url = detail.value?.posters?.[0]?.originalUrl || detail.value?.posterUrl || ''
-  const id = imageKeyId(url)
+  const id = imageKeyId(headerPosterUrl.value)
   if (id) thumbFailed.value.add(id)
 }
 
@@ -479,7 +501,7 @@ function formatTime(value: string) {
           </div>
 
           <div v-else-if="detail" class="drawer-body">
-            <div class="detail-poster" @click="openPoster(detail.posters?.[0]?.originalUrl || detail.posterUrl)">
+            <div class="detail-poster" @click="openPoster(headerPosterUrl)">
               <img v-if="headerThumbSrc" :src="headerThumbSrc" alt="海报"
                 @error="onHeaderThumbError" />
               <div v-else class="poster-placeholder">◈</div>

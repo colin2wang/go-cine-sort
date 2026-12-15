@@ -13,7 +13,7 @@ Wails v3.1.0 Windows 桌面应用（Go 1.27 后端 + Vue 3.5/TS/pnpm 前端）�
 
 ## 架构
 
-`app.go`（Wails 绑定）→ `internal/service` 流水线 → `scanner` 扫描清洗 → `douban` 抓取 → `organizer` 建目录/归档 → `store` SQLite 持久化；IMDb 评分经 `internal/imdb` 调用免 key 的 Agregarr IMDb Ratings API（`https://api.agregarr.org/api/ratings`，IMDb 官方数据集来源；IMDb 自家 GraphQL 端点被 CloudFront/WAF 403 拦截，勿再使用）；`internal/thumb` 是独立的缩略图 SQLite 库（`thumbs.db` 与 cine_sort.db 同目录，以海报图片名称如 `p2638827823` 为主键，JPEG 有损压缩、最大高度由 `thumb_height` 控制默认 200，懒生成），供「历史记录」海报归档与「缩略图库」管理页（`/thumbs`）使用；`internal/youtube` 提供「YouTube 归档」页的按上传者分类移动（`PlanYouTubeSort`/`StartYouTubeSort` 绑定，后台任务 + 进度事件）。`internal/netclient` 是所有外部 HTTP 的统一出口，经 `internal/cache`（go-cache，TTL 1h）记录并回放响应；`internal/model` 是前后端 JSON 契约的唯一来源；`frontend/bindings` 由 `wails3 generate bindings` 生成且已提交，修改 Go 绑定后必须同步更新。
+`app.go`（Wails 绑定）→ `internal/service` 流水线 → `scanner` 扫描清洗 → `douban` 抓取 → `organizer` 建目录/归档 → `store` SQLite 持久化；IMDb 评分经 `internal/imdb` 调用免 key 的 Agregarr IMDb Ratings API（`https://api.agregarr.org/api/ratings`，IMDb 官方数据集来源；IMDb 自家 GraphQL 端点被 CloudFront/WAF 403 拦截，勿再使用）；`internal/thumb` 是独立的缩略图 SQLite 库（`thumbs.db` 与 cine_sort.db 同目录，以海报图片名称如 `p2638827823` 为主键，JPEG 有损压缩、最大高度由 `thumb_height` 控制默认 200，懒生成；原图一律从网络下载，不读本地已归档海报文件），供「历史记录」海报归档与「缩略图库」管理页（`/thumbs`）使用，「历史记录」详情头部海报优先选竖图（按缩略图库宽高判断）；`internal/youtube` 提供「YouTube 归档」页的按上传者分类移动（`PlanYouTubeSort`/`StartYouTubeSort` 绑定，后台任务 + 进度事件）。`internal/netclient` 是所有外部 HTTP 的统一出口，经 `internal/cache`（go-cache，TTL 1h）记录并回放响应；`internal/model` 是前后端 JSON 契约的唯一来源；`frontend/bindings` 由 `wails3 generate bindings` 生成且已提交，修改 Go 绑定后必须同步更新。
 
 ## 项目特有注意事项
 

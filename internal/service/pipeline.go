@@ -224,10 +224,16 @@ func (s *Service) Stats(ctx context.Context) (model.HistoryStats, error) {
 }
 
 // EnsureThumbnail returns the data URL for one image-name keyed thumbnail,
-// generating and storing it on first miss. localPath (an already-downloaded
-// poster) takes precedence over sourceURL.
-func (s *Service) EnsureThumbnail(ctx context.Context, id, localPath, sourceURL string) (string, error) {
-	return s.generator.EnsureThumb(ctx, id, localPath, sourceURL)
+// generating and storing it on first miss. The source is always the remote URL;
+// local poster files are never read.
+func (s *Service) EnsureThumbnail(ctx context.Context, id, sourceURL string) (string, error) {
+	return s.generator.EnsureThumb(ctx, id, sourceURL)
+}
+
+// ThumbMeta returns stored thumbnail metadata (dimensions + source URL) for one
+// image name without the image bytes, or nil when the thumbnail is not stored.
+func (s *Service) ThumbMeta(ctx context.Context, id string) (*model.ThumbRecord, error) {
+	return s.generator.GetMeta(ctx, id)
 }
 
 // ThumbList returns thumbnail metadata (newest first); withData embeds the JPEG

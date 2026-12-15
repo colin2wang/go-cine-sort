@@ -10,6 +10,7 @@ import {
   DeleteThumbnail,
   EnsureThumbnail,
   GetCacheEntry,
+  GetThumbMeta,
   GetCacheStats,
   GetConfig,
   GetDefaults,
@@ -26,7 +27,6 @@ import {
   Ping,
   PlanYouTubeSort,
   PreviewPoster,
-  PreviewPosterFile,
   ProcessBySID,
   SaveConfig,
   ScanDirectory,
@@ -89,7 +89,6 @@ export const api = {
   openFolder: (path: string) => OpenFolder(path) as Promise<void>,
   openUrl: (url: string) => OpenURL(url) as Promise<void>,
   previewPoster: (url: string) => PreviewPoster(url) as Promise<string>,
-  previewPosterFile: (localPath: string) => PreviewPosterFile(localPath) as Promise<string>,
   getDefaults: () => GetDefaults() as Promise<AppConfig>,
   isRunning: () => IsRunning() as Promise<boolean>,
   listDirectory: (dir: string) => ListDirectory(dir) as Promise<string[]>,
@@ -108,8 +107,9 @@ export const api = {
     UpdateMediaTags(path, title, comment) as Promise<void>,
   startMediaRename: (dir: string, recursive: boolean) =>
     StartMediaRename(dir, recursive) as Promise<void>,
-  ensureThumbnail: (id: string, localPath: string, sourceURL: string) =>
-    EnsureThumbnail(id, localPath, sourceURL) as Promise<string>,
+  ensureThumbnail: (id: string, sourceURL: string) =>
+    EnsureThumbnail(id, sourceURL) as Promise<string>,
+  getThumbMeta: (id: string) => GetThumbMeta(id) as Promise<ThumbRecord | null>,
   listThumbnails: (keyword: string, withData: boolean) =>
     ListThumbnails(keyword, withData) as Promise<ThumbRecord[]>,
   getThumbStats: () => GetThumbStats() as Promise<ThumbStats>,

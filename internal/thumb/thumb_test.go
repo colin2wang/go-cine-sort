@@ -8,12 +8,14 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
-	"os"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"go-cine-sort/internal/logging"
 	"go-cine-sort/internal/model"
+	"go-cine-sort/internal/netclient"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -156,20 +158,26 @@ func TestStoreImportExportDedup(t *testing.T) {
 	}
 }
 
-func TestGenerateFromLocalFile(t *testing.T) {
+// servePNG starts a local HTTP server that returns src for any GET.
+func servePNG(t *testing.T, src []byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(src)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestGenerateFromRemoteSource(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
 	log, _ := logging.New("", nil)
 	t.Cleanup(func() { _ = log.Close() })
-	g := NewGenerator(s, nil, log, 200)
+	g := NewGenerator(s, netclient.New(log), log, 200)
 
-	dir := t.TempDir()
-	src := dir + "/poster.png"
-	if err := os.WriteFile(src, solidPNG(t, 800, 1200), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	srv := servePNG(t, solidPNG(t, 800, 1200))
 
-	url, err := g.EnsureThumb(ctx, "p2638827823", src, "")
+	url, err := g.EnsureThumb(ctx, "p2638827823", srv.URL+"/poster.png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,14 +196,28 @@ func TestGenerateFromLocalFile(t *testing.T) {
 		t.Errorf("scaled size = %v, want 133x200 (aspect kept, both dims <= 200)", img.Bounds())
 	}
 
-	// Second call must hit the cache and not regenerate.
+	// Second call must hit the cache and not regenerate (a bogus URL still
+	// succeeds, proving no second download happens).
 	st, _ := s.Stats(ctx)
 	if st.Total != 1 {
 		t.Fatalf("stats after first generate = %+v, want 1 row", st)
 	}
-	url2, err := g.EnsureThumb(ctx, "p2638827823", src, "")
+	url2, err := g.EnsureThumb(ctx, "p2638827823", srv.URL+"/other.png")
 	if err != nil || url2 != url {
 		t.Errorf("cached EnsureThumb = %v, %v; want same data URL", url2, err)
+	}
+
+	// GetMeta reports stored dimensions without the image bytes.
+	meta, err := g.GetMeta(ctx, "p2638827823")
+	if err != nil || meta == nil {
+		t.Fatalf("GetMeta = %+v, %v; want stored record", meta, err)
+	}
+	if meta.Width != 133 || meta.Height != 200 || len(meta.Data) != 0 {
+		t.Errorf("GetMeta dims = %dx%d data=%d, want 133x200 with no bytes", meta.Width, meta.Height, len(meta.Data))
+	}
+	missing, err := g.GetMeta(ctx, "absent")
+	if err != nil || missing != nil {
+		t.Errorf("GetMeta(absent) = %+v, %v; want nil, nil", missing, err)
 	}
 }
 
@@ -204,7 +226,7 @@ func TestGenerateRejectsBadID(t *testing.T) {
 	log, _ := logging.New("", nil)
 	t.Cleanup(func() { _ = log.Close() })
 	g := NewGenerator(s, nil, log, 0)
-	if _, err := g.EnsureThumb(context.Background(), "../etc/passwd", "", ""); err == nil {
+	if _, err := g.EnsureThumb(context.Background(), "../etc/passwd", ""); err == nil {
 		t.Fatal("expected path-like id to be rejected")
 	}
 }
@@ -228,14 +250,10 @@ func TestGenerateSmallImageKeepsSize(t *testing.T) {
 	s := newTestStore(t)
 	log, _ := logging.New("", nil)
 	t.Cleanup(func() { _ = log.Close() })
-	g := NewGenerator(s, nil, log, 200)
+	g := NewGenerator(s, netclient.New(log), log, 200)
 
-	dir := t.TempDir()
-	src := dir + "/small.png"
-	if err := os.WriteFile(src, solidPNG(t, 100, 150), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.EnsureThumb(ctx, "small1", src, ""); err != nil {
+	srv := servePNG(t, solidPNG(t, 100, 150))
+	if _, err := g.EnsureThumb(ctx, "small1", srv.URL+"/small.png"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, "small1")
@@ -253,14 +271,10 @@ func TestGenerateWideImageCappedByWidth(t *testing.T) {
 	s := newTestStore(t)
 	log, _ := logging.New("", nil)
 	t.Cleanup(func() { _ = log.Close() })
-	g := NewGenerator(s, nil, log, 200)
+	g := NewGenerator(s, netclient.New(log), log, 200)
 
-	dir := t.TempDir()
-	src := dir + "/wide.png"
-	if err := os.WriteFile(src, solidPNG(t, 600, 300), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.EnsureThumb(ctx, "wide1", src, ""); err != nil {
+	srv := servePNG(t, solidPNG(t, 600, 300))
+	if _, err := g.EnsureThumb(ctx, "wide1", srv.URL+"/wide.png"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, "wide1")

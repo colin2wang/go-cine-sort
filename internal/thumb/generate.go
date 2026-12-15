@@ -12,9 +12,7 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -70,9 +68,9 @@ func (g *Generator) SetMaxHeight(maxHeight int) {
 }
 
 // EnsureThumb returns the data URL for id, generating and storing the thumbnail
-// on first miss. localPath (an already-downloaded poster file) takes precedence
-// over sourceURL; at least one must resolve to readable image bytes.
-func (g *Generator) EnsureThumb(ctx context.Context, id, localPath, sourceURL string) (string, error) {
+// on first miss. The source is always the remote URL; local poster files are
+// never read here (thumbnails come from the database or the network only).
+func (g *Generator) EnsureThumb(ctx context.Context, id, sourceURL string) (string, error) {
 	id = strings.TrimSpace(id)
 	if !idRegexp.MatchString(id) {
 		return "", fmt.Errorf("无效的图片名称: %q", id)
@@ -83,7 +81,7 @@ func (g *Generator) EnsureThumb(ctx context.Context, id, localPath, sourceURL st
 		return "", err
 	}
 
-	src, err := g.readSource(ctx, localPath, sourceURL)
+	src, err := g.readSource(ctx, sourceURL)
 	if err != nil {
 		return "", err
 	}
@@ -98,21 +96,31 @@ func (g *Generator) EnsureThumb(ctx context.Context, id, localPath, sourceURL st
 	return dataURL(rec.MIME, rec.Data), nil
 }
 
-// readSource loads the original image bytes from a local file or a remote URL
-// (with the Douban poster referer; no rate limit so batch generation stays fast).
-func (g *Generator) readSource(ctx context.Context, localPath, sourceURL string) ([]byte, error) {
-	if strings.TrimSpace(localPath) != "" {
-		data, err := os.ReadFile(localPath)
-		if err != nil {
-			return nil, fmt.Errorf("读取本地海报失败: %w", err)
-		}
-		if len(data) == 0 || len(data) > maxSourceImageBytes {
-			return nil, fmt.Errorf("本地海报为空或过大: %s", filepath.Base(localPath))
-		}
-		return data, nil
+// GetMeta returns the stored thumbnail metadata (dimensions + source URL) for
+// id without the image bytes, or nil when absent. The frontend uses it to pick
+// portrait posters for the detail header.
+func (g *Generator) GetMeta(ctx context.Context, id string) (*model.ThumbRecord, error) {
+	id = strings.TrimSpace(id)
+	if !idRegexp.MatchString(id) {
+		return nil, fmt.Errorf("无效的图片名称: %q", id)
 	}
+	rec, err := g.store.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	rec.Data = nil
+	return rec, nil
+}
+
+// readSource loads the original image bytes from the remote URL (with the Douban
+// poster referer; no rate limit so batch generation stays fast). Local poster
+// files are deliberately never read.
+func (g *Generator) readSource(ctx context.Context, sourceURL string) ([]byte, error) {
 	if strings.TrimSpace(sourceURL) == "" {
-		return nil, fmt.Errorf("缺少本地路径与来源 URL，无法生成缩略图")
+		return nil, fmt.Errorf("缺少来源 URL，无法生成缩略图")
 	}
 	u := normalizeURL(sourceURL)
 	opts := netclient.Options{

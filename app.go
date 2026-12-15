@@ -487,34 +487,36 @@ func (a *App) PreviewPoster(rawURL string) (string, error) {
 	return dataURL, err
 }
 
-// PreviewPosterFile reads an already-downloaded poster from disk and returns it
-// as a data URL, so archive thumbnails render without hitting the CDN (which
-// blocks hotlinks). Paths outside the application data directory are rejected
-// inside the service layer.
-func (a *App) PreviewPosterFile(localPath string) (string, error) {
-	if err := a.ready(); err != nil {
-		return "", err
-	}
-	dataURL, err := a.svc.FetchPosterFile(a.ctx, localPath)
-	if err == nil {
-		a.log.Info("app", "本地海报预览已加载 %s", localPath)
-	}
-	return dataURL, err
-}
-
 // EnsureThumbnail returns the data URL of a thumbnail database entry keyed by
 // the source image name (e.g. "p2638827823"), generating and storing it on
-// first miss. localPath (an already-downloaded poster) takes precedence over
-// sourceURL.
-func (a *App) EnsureThumbnail(id, localPath, sourceURL string) (string, error) {
+// first miss. The source is always the remote URL; local poster files are
+// never read.
+func (a *App) EnsureThumbnail(id, sourceURL string) (string, error) {
 	if err := a.ready(); err != nil {
 		return "", err
 	}
-	dataURL, err := a.svc.EnsureThumbnail(a.ctx, id, localPath, sourceURL)
+	dataURL, err := a.svc.EnsureThumbnail(a.ctx, id, sourceURL)
 	if err == nil {
 		a.log.Info("app", "缩略图已就绪 %s", id)
 	}
 	return dataURL, err
+}
+
+// GetThumbMeta returns stored thumbnail metadata (dimensions + source URL) for
+// one image name without the image bytes, or nil when the thumbnail is not
+// stored. The detail page uses it to pick portrait posters for the header.
+func (a *App) GetThumbMeta(id string) (*model.ThumbRecord, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	rec, err := a.svc.ThumbMeta(a.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		a.log.Debug("app", "缩略图未存储 %s", id)
+	}
+	return rec, nil
 }
 
 // ListThumbnails returns thumbnail metadata (newest first); withData embeds the
